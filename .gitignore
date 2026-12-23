@@ -1,0 +1,27 @@
+# Secrets & VNPT API credentials
+.env
+.env.*
+!.env.example
+api-keys.json
+api_keys.json
+*secret*
+*.key
+
+# Python / IDE / OS
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Outputs / caches / local DB artifacts
+*.log
+cache/
+artifacts/
+submission.csv
+submission_time.csv

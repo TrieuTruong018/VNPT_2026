@@ -1,17 +1,20 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VNPT Track 2 · Hybrid Agent Harness Architecture</title>
+  <title>VNPT AI 2026 Track 2 · Adaptive Harbor Agent Harness Architecture</title>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
-      --color-paper:   #f5f5f5;   /* white-smoke */
-      --color-ink:     #2d3142;   /* jet-black */
-      --color-muted:   #4f5d75;   /* blue-slate */
-      --color-accent:  #bf4520;   /* burnt-tangerine */
+      --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --color-link:    #2e5aa8;
+      --color-ok:      #1e7a52;
+      --color-purple:  #6a4ca3;
       --font-sans:     'Geist', system-ui, sans-serif;
       --font-serif:    'Instrument Serif', 'Noto Serif', serif;
       --font-mono:     'Geist Mono', ui-monospace, monospace;
@@ -25,7 +28,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 3rem 2rem;
+      padding: 2.5rem 2rem;
     }
 
     .frame { max-width: 1320px; width: 100%; }
@@ -33,25 +36,44 @@
 
     .eyebrow {
       font-family: var(--font-mono);
-      font-size: 0.66rem;
+      font-size: 0.68rem;
       font-weight: 500;
-      letter-spacing: 0.18em;
+      letter-spacing: 0.16em;
       text-transform: uppercase;
       color: var(--color-muted);
-      margin-bottom: 0.5rem;
+      margin-bottom: 0.45rem;
     }
 
     h1 {
       font-family: var(--font-serif);
-      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-size: clamp(1.6rem, 2.5vw + 0.75rem, 2.2rem);
       font-weight: 400;
       letter-spacing: -0.02em;
       line-height: 1.15;
       color: var(--color-ink);
-      margin-bottom: 1.5rem;
+      margin-bottom: 0.4rem;
     }
 
-    svg { width: 100%; min-width: 1280px; display: block; }
+    .subtitle {
+      font-size: 0.9rem;
+      color: var(--color-muted);
+      margin-bottom: 1.25rem;
+    }
+
+    svg { width: 100%; min-width: 1240px; display: block; }
+
+    .legend {
+      margin-top: 1.1rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.2rem;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--color-muted);
+    }
+
+    .legend span { display: inline-flex; align-items: center; gap: 0.4rem; }
+    .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 
     @media print {
       .diagram-container { overflow-x: visible; }
@@ -61,225 +83,207 @@
 </head>
 <body>
   <div class="frame">
-    <p class="eyebrow">Architecture · VNPT AI Track 2 — The Builder</p>
-    <h1>Hybrid Agent Harness for Quota-Bounded QA</h1>
+    <p class="eyebrow">Architecture · VNPT AI Hackathon 2026 · Track 2 — The Builder (Harbor 0.27.0)</p>
+    <h1>Adaptive Harbor Agent Harness — "The Model Decides · The Harness Does"</h1>
+    <p class="subtitle">100 task Docker (d1–d6, gồm 23 task GUI: 11 HTTP + 12 X11) · Native Tool Calling · 0..1000 GUI Grounding · Observation Masking · 5-Member Parallel Modules</p>
 
     <div class="diagram-container">
-      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="vnpt-harness-arch-title vnpt-harness-arch-desc">
-        <title id="vnpt-harness-arch-title">Hybrid Agent Harness for Quota-Bounded QA</title>
-        <desc id="vnpt-harness-arch-desc">System architecture showing a local Docker pre-flight router, dual-path context engine, Python sandbox, and bounded harness controller cascading across VNPT Small and Large LLM APIs with logprobs-gated escalation.</desc>
+      <svg viewBox="0 0 1280 760" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
+        <title id="title">VNPT AI 2026 Track 2 Adaptive Harbor Agent Harness</title>
+        <desc id="desc">5-zone architecture showing Harbor container &amp; Turn 0 bootstrap, autonomous core loop with observation masking and ATIF v1.8 logging, 5 composable tools + 6 on-demand L3 skills, 3-tier VNPT gateway with VProPacer, and eval/pre-pack audit pipeline.</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
           <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+          <marker id="arrow-ok" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#1e7a52"/></marker>
         </defs>
 
-        <!-- Clean paper background -->
-        <rect width="100%" height="100%" fill="#f5f5f5"/>
+        <!-- Background -->
+        <rect width="1280" height="760" fill="#f5f5f5"/>
 
-        <!-- ZONES (drawn before arrows and nodes) -->
-        <!-- Zone 1: Local Docker Zero-LLM-Quota Tier -->
-        <rect x="220" y="60" width="232" height="520" rx="8"
-              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
-        <rect x="252" y="64" width="168" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="336" y="73" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace"
-              text-anchor="middle" letter-spacing="0.14em">LOCAL DOCKER · ZERO QUOTA</text>
+        <!-- ZONE 1: HARBOR CONTAINER & BOOTSTRAP -->
+        <rect x="24" y="26" width="250" height="474" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+        <text x="40" y="50" font-family="Geist Mono, monospace" font-size="10.5" font-weight="600" fill="#2e5aa8">ZONE 1 · TASK CONTAINER (HARBOR)</text>
+        <text x="40" y="66" font-family="Geist, sans-serif" font-size="11" fill="#4f5d75">Owner: Thanh Tâm (feat/shell-verifier)</text>
 
-        <!-- Zone 2: Bounded Harness Control Plane -->
-        <rect x="512" y="236" width="528" height="152" rx="8"
-              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
-        <rect x="696" y="240" width="160" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="776" y="249" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace"
-              text-anchor="middle" letter-spacing="0.14em">HARNESS CONTROL PLANE</text>
+        <rect x="40" y="84" width="218" height="78" rx="8" fill="#eef4fc" stroke="#2e5aa8" stroke-width="1.2"/>
+        <text x="52" y="106" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#1e3a5f">Harbor 0.27 Sandbox</text>
+        <text x="52" y="124" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• /app/files, /app/output</text>
+        <text x="52" y="139" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• shop.local / mail.local / erp.local</text>
+        <text x="52" y="154" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Timeout: 600s/task · No net outside</text>
 
-        <!-- ARROWS (drawn before boxes, strictly orthogonal, zero crossings) -->
-        <!-- A1: Test Sample -> Router & Guard (primary flow) -->
-        <line x1="184" y1="324" x2="240" y2="324" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <rect x="40" y="182" width="218" height="106" rx="8" fill="#eef4fc" stroke="#2e5aa8" stroke-width="1.2"/>
+        <text x="52" y="204" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#1e3a5f">Turn 0 Bootstrap (0 tok)</text>
+        <text x="52" y="220" font-family="Geist, sans-serif" font-size="10" fill="#4f5d75">bootstrap.py · Meta-Harness pattern</text>
+        <text x="52" y="238" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Cây /app/files &amp; dịch vụ mở</text>
+        <text x="52" y="253" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Detect .session / .gui_token / :99</text>
+        <text x="52" y="268" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Báo gói sẵn (pdftotext, libreoffice...)</text>
+        <text x="52" y="282" font-family="Geist Mono, monospace" font-size="9.5" fill="#1e7a52">→ Tiết kiệm 2–5 turn thăm dò</text>
 
-        <!-- A2: Router & Guard -> Dual-Path Context -->
-        <line x1="336" y1="284" x2="336" y2="176" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="40" y="308" width="218" height="82" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
+        <text x="52" y="330" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#2d3142">2 GUI Protocols (23/100)</text>
+        <text x="52" y="348" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• 11 task HTTP Desktop API</text>
+        <text x="52" y="362" font-family="Geist Mono, monospace" font-size="9.5" fill="#4f5d75">  gui.local:8000 (1280×720)</text>
+        <text x="52" y="378" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• 12 task Xvfb X11 (DISPLAY=:99)</text>
 
-        <!-- A3: Dual-Path Context -> Harness Controller (top-left port x=576) -->
-        <path d="M 432,140 H 476 Q 484,140 484,148 V 208 Q 484,216 492,216 H 568 Q 576,216 576,224 V 284"
-              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="40" y="408" width="218" height="74" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
+        <text x="52" y="430" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#2d3142">Verifier Artifacts</text>
+        <text x="52" y="447" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• /app/output/* (JSON/CSV/XLSX)</text>
+        <text x="52" y="462" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• db_diff.jsonl · gui_diff.jsonl</text>
+        <text x="52" y="476" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• action_log.jsonl</text>
 
-        <!-- A4: Router & Guard -> Harness Controller (primary flow) -->
-        <line x1="432" y1="324" x2="532" y2="324" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- ZONE 2: CORE LOOP & CONTEXT MANAGER -->
+        <rect x="304" y="26" width="320" height="474" rx="12" fill="#ffffff" stroke="#bf4520" stroke-width="1.8"/>
+        <text x="320" y="50" font-family="Geist Mono, monospace" font-size="10.5" font-weight="600" fill="#bf4520">ZONE 2 · CORE LOOP &amp; CONTEXT</text>
+        <text x="320" y="66" font-family="Geist, sans-serif" font-size="11" fill="#4f5d75">Owner: Lac Anh (Lead · feat/core-loop)</text>
 
-        <!-- A5: Harness Controller -> Python / SymPy Sandbox (optional STEM tool) -->
-        <path d="M 576,364 V 416 Q 576,424 568,424 H 344 Q 336,424 336,432 V 484"
-              fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <rect x="320" y="84" width="288" height="106" rx="8" fill="#fdf2ee" stroke="#bf4520" stroke-width="1.3"/>
+        <text x="334" y="106" font-family="Geist Mono, monospace" font-size="11.5" font-weight="600" fill="#8f2d11">VNPTAgent(BaseAgent)</text>
+        <text x="334" y="122" font-family="Geist, sans-serif" font-size="10" fill="#4f5d75">agent.py · Terminus-KIRA native tool loop</text>
+        <text x="334" y="140" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Không if-else domain (1 loop tự chủ)</text>
+        <text x="334" y="156" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• MODEL_CONNECTION + base_url=True</text>
+        <text x="334" y="172" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Tự động nhận BootstrapInfo &amp; tool list</text>
 
-        <!-- A6: Harness Controller -> VNPT Small LLM (HTTP API) -->
-        <line x1="660" y1="284" x2="660" y2="176" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <rect x="320" y="210" width="288" height="114" rx="8" fill="#fff8f5" stroke="#d97757" stroke-width="1.2"/>
+        <text x="334" y="232" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#8f2d11">Context Compactor</text>
+        <text x="334" y="248" font-family="Geist, sans-serif" font-size="10" fill="#4f5d75">compactor.py · pydantic-ai-harness pattern</text>
+        <text x="334" y="266" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Observation Masking: giữ 3–4 output mới</text>
+        <text x="334" y="282" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Image Window: giữ tối đa 2–3 ảnh mới</text>
+        <text x="334" y="298" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Tóm tắt bằng v-flash (128K) khi &gt;44K</text>
+        <text x="334" y="314" font-family="Geist Mono, monospace" font-size="9.5" fill="#bf4520">→ Chặn bùng nổ 496K tok như terminus-2</text>
 
-        <!-- A7: Harness Controller -> VNPT Large LLM (HTTP API) -->
-        <line x1="660" y1="364" x2="660" y2="484" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <rect x="320" y="344" width="288" height="66" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.2"/>
+        <text x="334" y="366" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#2d3142">Shared Contract (protocols.py)</text>
+        <text x="334" y="384" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">ExecResult · ToolResult · ImagePayload</text>
+        <text x="334" y="399" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">norm_to_screen_px() · truncate_head_tail()</text>
 
-        <!-- A8: VNPT Small LLM -> Verify & Escalate -->
-        <path d="M 724,140 H 916 Q 924,140 924,148 V 284"
-              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="320" y="426" width="288" height="58" rx="8" fill="#eef6f2" stroke="#1e7a52" stroke-width="1.2"/>
+        <text x="334" y="448" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#1e7a52">ATIF v1.8 Trajectory Writer</text>
+        <text x="334" y="465" font-family="Geist, sans-serif" font-size="10" fill="#2d3142">trajectory.py · Ghi mỗi bước · Strip raw base64</text>
+        <text x="334" y="478" font-family="Geist Mono, monospace" font-size="9.2" fill="#1e7a52">→ Giữ batch_*.zip luôn &lt; 200 MB</text>
 
-        <!-- A9: VNPT Large LLM -> Verify & Escalate (lower right port y=532) -->
-        <path d="M 724,532 H 916 Q 924,532 924,524 V 364"
-              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- ZONE 3: 5 TOOLS & 6 ON-DEMAND SKILLS -->
+        <rect x="654" y="26" width="320" height="474" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+        <text x="670" y="50" font-family="Geist Mono, monospace" font-size="10.5" font-weight="600" fill="#6a4ca3">ZONE 3 · 5 TOOLS &amp; 6 L3 SKILLS</text>
+        <text x="670" y="66" font-family="Geist, sans-serif" font-size="11" fill="#4f5d75">Thanh Tâm · Phạm Duy · Phú Triệu</text>
 
-        <!-- A10: Verify & Escalate -> VNPT Large LLM (bounded escalation max +1, upper right port y=504) -->
-        <path d="M 828,324 H 788 Q 780,324 780,332 V 496 Q 780,504 772,504 H 724"
-              fill="none" stroke="#bf4520" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-accent)"/>
+        <rect x="670" y="84" width="288" height="68" rx="8" fill="#eef4fc" stroke="#2e5aa8" stroke-width="1.2"/>
+        <text x="684" y="105" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#1e3a5f">1. run_shell(cmd, timeout_sec)</text>
+        <text x="684" y="122" font-family="Geist, sans-serif" font-size="10" fill="#4f5d75">shell.py · Owner: Thanh Tâm</text>
+        <text x="684" y="139" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">Cắt head+tail ≤24 KB · Ưu tiên Python stdlib</text>
 
-        <!-- A11: Verify & Escalate -> Submission Out (primary flow) -->
-        <line x1="1020" y1="324" x2="1096" y2="324" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <rect x="670" y="164" width="288" height="68" rx="8" fill="#f3effa" stroke="#6a4ca3" stroke-width="1.2"/>
+        <text x="684" y="185" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#4c3178">2. inspect_image(path, page, crop)</text>
+        <text x="684" y="202" font-family="Geist, sans-serif" font-size="10" fill="#4f5d75">vision.py · Owner: Phạm Duy</text>
+        <text x="684" y="219" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">Ảnh gốc + render PDF + zoom 2× dấu/chữ tay</text>
 
-        <!-- ARROW LABELS (every label on opaque paper mask, >=6px gap from stroke, clear of nodes) -->
-        <!-- A1 label -->
-        <rect x="196" y="304" width="32" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="212" y="313" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ITEM</text>
+        <rect x="670" y="244" width="288" height="78" rx="8" fill="#f3effa" stroke="#6a4ca3" stroke-width="1.2"/>
+        <text x="684" y="265" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#4c3178">3. gui_action(action, x_norm, y_norm)</text>
+        <text x="684" y="282" font-family="Geist, sans-serif" font-size="10" fill="#4f5d75">gui.py · Owner: Phạm Duy (chỉ bật khi có GUI)</text>
+        <text x="684" y="299" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">Tọa độ 0..1000 native → 1280×720 / 1280×800</text>
+        <text x="684" y="314" font-family="Geist Mono, monospace" font-size="9.5" fill="#6a4ca3">Gõ tiếng Việt qua xclip · HTTP + X11 unified</text>
 
-        <!-- A2 label -->
-        <rect x="344" y="224" width="56" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="372" y="233" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">RETRIEVE</text>
+        <rect x="670" y="334" width="288" height="80" rx="8" fill="#fef5eb" stroke="#d97706" stroke-width="1.2"/>
+        <text x="684" y="355" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#92400e">4. load_skill(name) + prompts.py</text>
+        <text x="684" y="372" font-family="Geist, sans-serif" font-size="10" fill="#4f5d75">Owner: Phú Triệu (feat/prompts-skills)</text>
+        <text x="684" y="388" font-family="Geist, sans-serif" font-size="10" fill="#2d3142">6 playbook L3 (&lt;600 tok): excel_libreoffice,</text>
+        <text x="684" y="403" font-family="Geist, sans-serif" font-size="10" fill="#2d3142">web_cookie_erp, pdf_vn_legacy, gui, stamps...</text>
 
-        <!-- A3 label -->
-        <rect x="496" y="196" width="64" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="528" y="205" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">TOP-K CTX</text>
+        <rect x="670" y="426" width="288" height="58" rx="8" fill="#eef4fc" stroke="#2e5aa8" stroke-width="1.2"/>
+        <text x="684" y="447" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#1e3a5f">5. finish_task(summary) Verifier</text>
+        <text x="684" y="463" font-family="Geist, sans-serif" font-size="10" fill="#4f5d75">verifier.py · Owner: Thanh Tâm</text>
+        <text x="684" y="476" font-family="Geist, sans-serif" font-size="10" fill="#2d3142">Kiểm JSON/CSV/XLSX + LibreOffice + read-only</text>
 
-        <!-- A4 label -->
-        <rect x="460" y="304" width="44" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="482" y="313" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ROUTE</text>
+        <!-- ZONE 4: 3-TIER VNPT GATEWAY -->
+        <rect x="1004" y="26" width="252" height="474" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+        <text x="1020" y="50" font-family="Geist Mono, monospace" font-size="10.5" font-weight="600" fill="#bf4520">ZONE 4 · VNPT GATEWAY (150M)</text>
+        <text x="1020" y="66" font-family="Geist, sans-serif" font-size="11" fill="#4f5d75">llm_client.py · JevAgentHarness routing</text>
 
-        <!-- A5 label -->
-        <rect x="424" y="404" width="64" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="456" y="413" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">STEM TOOL</text>
+        <rect x="1020" y="84" width="220" height="92" rx="8" fill="#eef6f2" stroke="#1e7a52" stroke-width="1.3"/>
+        <text x="1032" y="106" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#1e7a52">v-swift (64K · Default)</text>
+        <text x="1032" y="123" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• enable_thinking=False</text>
+        <text x="1032" y="138" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Parallel tools: YES (4/4)</text>
+        <text x="1032" y="153" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Đã đạt 1.00 trên d2 &amp; d3</text>
+        <text x="1032" y="168" font-family="Geist Mono, monospace" font-size="9.5" fill="#1e7a52">→ Workhorse shell/code/OCR</text>
 
-        <!-- A6 label -->
-        <rect x="668" y="196" width="80" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="708" y="205" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SMALL · 60/H</text>
+        <rect x="1020" y="196" width="220" height="106" rx="8" fill="#fdf2ee" stroke="#bf4520" stroke-width="1.3"/>
+        <text x="1032" y="218" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#bf4520">v-pro (64K · VProPacer)</text>
+        <text x="1032" y="235" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• reasoning_effort="medium"</text>
+        <text x="1032" y="250" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• GUI 0..1000: 6/6 (2.8 px!)</text>
+        <text x="1032" y="265" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Semaphore + spacing (chống 429)</text>
+        <text x="1032" y="280" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Plan Turn 1 · GUI · Verify cuối</text>
+        <text x="1032" y="294" font-family="Geist Mono, monospace" font-size="9.5" fill="#bf4520">→ 7.0s · 1K reason tok</text>
 
-        <!-- A7 label -->
-        <rect x="668" y="432" width="80" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="708" y="441" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LARGE · 40/H</text>
+        <rect x="1020" y="322" width="220" height="82" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.2"/>
+        <text x="1032" y="344" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#2d3142">v-flash (128K · Compactor)</text>
+        <text x="1032" y="361" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Tóm tắt ngữ cảnh &gt;44K</text>
+        <text x="1032" y="376" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Fallback khi v-swift 429</text>
+        <text x="1032" y="391" font-family="Geist Mono, monospace" font-size="9.5" fill="#4f5d75">→ Không dùng click GUI (1/6)</text>
 
-        <!-- A8 label -->
-        <rect x="784" y="120" width="84" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="826" y="129" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LOGPROBS+ANS</text>
+        <rect x="1020" y="422" width="220" height="62" rx="8" fill="#fffbeb" stroke="#d97706" stroke-width="1.2"/>
+        <text x="1032" y="443" font-family="Geist Mono, monospace" font-size="10.5" font-weight="600" fill="#92400e">Infra Error Bubbling</text>
+        <text x="1032" y="459" font-family="Geist, sans-serif" font-size="10" fill="#2d3142">Không retry mù HTTP 500 sai tham số.</text>
+        <text x="1032" y="473" font-family="Geist, sans-serif" font-size="10" fill="#2d3142">Nổi lỗi để Harbor batch resume free.</text>
 
-        <!-- A9 label -->
-        <rect x="792" y="540" width="64" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="824" y="549" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LARGE ANS</text>
+        <!-- ZONE 5: EVAL, AUDIT & SUBMISSION -->
+        <rect x="24" y="532" width="1232" height="198" rx="12" fill="#ffffff" stroke="#1e7a52" stroke-width="1.5"/>
+        <text x="42" y="558" font-family="Geist Mono, monospace" font-size="10.5" font-weight="600" fill="#1e7a52">ZONE 5 · EVAL SUITE, TRAJECTORY AUDIT &amp; SUBMISSION PIPELINE</text>
+        <text x="42" y="575" font-family="Geist, sans-serif" font-size="11" fill="#4f5d75">Owner: Trần Cẩm Tú (feat/eval-ops) · Reuse: harbor.utils.trajectory_validator + pytest</text>
 
-        <!-- A10 label -->
-        <rect x="788" y="432" width="76" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="826" y="441" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ESCALATE +1</text>
+        <rect x="42" y="596" width="280" height="110" rx="8" fill="#eef6f2" stroke="#1e7a52" stroke-width="1.2"/>
+        <text x="58" y="619" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#1e7a52">eval/compare_runs.py</text>
+        <text x="58" y="638" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• So sánh terminus-2 vs VNPTAgent</text>
+        <text x="58" y="655" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Pass rate · Mean reward · Latency</text>
+        <text x="58" y="672" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Tokens/task · Phân loại nguyên nhân lỗi</text>
+        <text x="58" y="690" font-family="Geist Mono, monospace" font-size="9.5" fill="#1e7a52">→ Xuất bảng Markdown so sánh trực tiếp</text>
 
-        <!-- A11 label -->
-        <rect x="1038" y="304" width="40" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="1058" y="313" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">FINAL</text>
+        <rect x="352" y="596" width="290" height="110" rx="8" fill="#eef6f2" stroke="#1e7a52" stroke-width="1.2"/>
+        <text x="368" y="619" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#1e7a52">scripts/pre_pack_audit.py</text>
+        <text x="368" y="638" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Chạy TrajectoryValidator (ATIF v1.8)</text>
+        <text x="368" y="655" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Quét zero leak API key (sk-...)</text>
+        <text x="368" y="672" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Kiểm dung lượng dự kiến &lt; 200 MB</text>
+        <text x="368" y="690" font-family="Geist Mono, monospace" font-size="9.5" fill="#1e7a52">→ Cảnh báo trước task có nguy cơ 0 điểm</text>
 
-        <!-- NODES (9 total <= budget; drawn after arrows) -->
-        <!-- N1: Test Sample (Input) -->
-        <rect x="40" y="284" width="144" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="40" y="284" width="144" height="80" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
-        <rect x="48" y="292" width="24" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
-        <text x="60" y="301" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">IN</text>
-        <text x="112" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Test Sample</text>
-        <text x="112" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">private_test.json</text>
+        <rect x="672" y="596" width="268" height="110" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.2"/>
+        <text x="688" y="619" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#2d3142">docs/runbook_track2.md</text>
+        <text x="688" y="638" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Setup Windows .venv-win / WSL</text>
+        <text x="688" y="655" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Xử lý lỗi Docker token (docker logout)</text>
+        <text x="688" y="672" font-family="Geist, sans-serif" font-size="10.5" fill="#2d3142">• Batch run / batch resume / pack</text>
+        <text x="688" y="690" font-family="Geist Mono, monospace" font-size="9.5" fill="#4f5d75">→ Cả đội chạy thống nhất, 0 sai sót</text>
 
-        <!-- N2: Dual-Path Context (Store / Context) -->
-        <rect x="240" y="104" width="192" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="240" y="104" width="192" height="72" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
-        <rect x="248" y="112" width="28" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
-        <text x="262" y="121" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CTX</text>
-        <text x="336" y="144" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Dual-Path Context</text>
-        <text x="336" y="160" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">RC rerank · KB · Emb 500/m</text>
+        <rect x="970" y="596" width="268" height="110" rx="8" fill="#fdf2ee" stroke="#bf4520" stroke-width="1.3"/>
+        <text x="986" y="619" font-family="Geist Mono, monospace" font-size="11" font-weight="600" fill="#bf4520">Official Batch Submission</text>
+        <text x="986" y="638" font-family="Geist Mono, monospace" font-size="9.8" fill="#2d3142">track2 batch run --batch-id b0001 -n 4</text>
+        <text x="986" y="656" font-family="Geist Mono, monospace" font-size="9.8" fill="#2d3142">track2 batch resume b0001</text>
+        <text x="986" y="674" font-family="Geist Mono, monospace" font-size="9.8" fill="#2d3142">track2 submit pack b0001</text>
+        <text x="986" y="693" font-family="Geist Mono, monospace" font-size="9.5" fill="#bf4520">→ batch_b0001.zip (&lt;200 MB · 5/ngày)</text>
 
-        <!-- N3: Router & Guard (Backend) -->
-        <rect x="240" y="284" width="192" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="240" y="284" width="192" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="248" y="292" width="36" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
-        <text x="266" y="301" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ROUTE</text>
-        <text x="336" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Router &amp; Guard</text>
-        <text x="336" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">task type · refusal trap</text>
-
-        <!-- N4: Python / SymPy Sandbox (Backend Tool) -->
-        <rect x="240" y="484" width="192" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="240" y="484" width="192" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="248" y="492" width="32" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
-        <text x="264" y="501" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TOOL</text>
-        <text x="336" y="524" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Python / SymPy</text>
-        <text x="336" y="540" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">local sandbox · LaTeX</text>
-
-        <!-- N5: Harness Controller (Focal #1) -->
-        <rect x="532" y="284" width="192" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="532" y="284" width="192" height="80" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
-        <rect x="540" y="292" width="32" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
-        <text x="556" y="301" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
-        <text x="628" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Harness Controller</text>
-        <text x="628" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">quota · prompt · 1-pass</text>
-
-        <!-- N6: Verify & Escalate Gate (Focal #2) -->
-        <rect x="828" y="284" width="192" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="828" y="284" width="192" height="80" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
-        <rect x="836" y="292" width="32" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
-        <text x="852" y="301" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GATE</text>
-        <text x="924" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Verify &amp; Escalate</text>
-        <text x="924" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">logprobs · parser · max +1</text>
-
-        <!-- N7: VNPT Small LLM (External API) -->
-        <rect x="532" y="104" width="192" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="532" y="104" width="192" height="72" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
-        <rect x="540" y="112" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.22)" stroke-width="0.8"/>
-        <text x="554" y="121" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">API</text>
-        <text x="628" y="144" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">VNPT Small LLM</text>
-        <text x="628" y="160" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">60 req/h · 1000/day</text>
-
-        <!-- N8: VNPT Large LLM (External API) -->
-        <rect x="532" y="484" width="192" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="532" y="484" width="192" height="72" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
-        <rect x="540" y="492" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.22)" stroke-width="0.8"/>
-        <text x="554" y="501" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">API</text>
-        <text x="628" y="524" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">VNPT Large LLM</text>
-        <text x="628" y="540" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">40 req/h · 500/day</text>
-
-        <!-- N9: Submission Output (Input/Output) -->
-        <rect x="1096" y="284" width="144" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="1096" y="284" width="144" height="80" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
-        <rect x="1104" y="292" width="28" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
-        <text x="1118" y="301" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">OUT</text>
-        <text x="1168" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Submission Out</text>
-        <text x="1168" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">submission[_time].csv</text>
-
-        <!-- LEGEND STRIP (bottom 60px safe area) -->
-        <line x1="40" y1="624" x2="1240" y2="624" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
-        <text x="40" y="644" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND</text>
-
-        <rect x="40" y="660" width="14" height="10" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
-        <text x="60" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Focal harness core</text>
-
-        <rect x="188" y="660" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="208" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Local compute / tool</text>
-
-        <rect x="344" y="660" width="14" height="10" rx="2" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
-        <text x="364" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Context / offline KB</text>
-
-        <rect x="496" y="660" width="14" height="10" rx="2" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
-        <text x="516" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">External VNPT API</text>
-
-        <rect x="636" y="660" width="14" height="10" rx="2" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
-        <text x="656" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Input / output</text>
-
-        <line x1="752" y1="665" x2="780" y2="665" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
-        <text x="788" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Primary path</text>
-
-        <line x1="880" y1="665" x2="908" y2="665" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
-        <text x="916" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">LLM API call</text>
-
-        <line x1="1008" y1="665" x2="1036" y2="665" stroke="#bf4520" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-accent)"/>
-        <text x="1044" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Bounded escalation</text>
-
-        <line x1="1164" y1="665" x2="1192" y2="665" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
-        <text x="1200" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Tool</text>
+        <!-- CONNECTORS -->
+        <!-- Zone 1 Bootstrap -> Zone 2 Agent -->
+        <line x1="258" y1="230" x2="318" y2="140" stroke="#2e5aa8" stroke-width="1.8" marker-end="url(#arrow-link)"/>
+        <!-- Zone 2 Agent <-> Zone 3 Tools -->
+        <line x1="608" y1="136" x2="668" y2="136" stroke="#bf4520" stroke-width="1.8" marker-end="url(#arrow-accent)"/>
+        <line x1="668" y1="280" x2="608" y2="265" stroke="#4f5d75" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+        <!-- Zone 2 Agent -> Zone 4 Gateway -->
+        <path d="M 608 110 L 638 110 L 638 14 L 1004 14 L 1004 128 L 1018 128" fill="none" stroke="#bf4520" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+        <!-- Zone 2 Compactor -> v-flash -->
+        <path d="M 608 298 L 642 298 L 642 512 L 1004 512 L 1004 362 L 1018 362" fill="none" stroke="#4f5d75" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+        <!-- Zone 2 ATIF -> Zone 5 Pre-Pack Audit -->
+        <line x1="464" y1="484" x2="464" y2="594" stroke="#1e7a52" stroke-width="1.8" marker-end="url(#arrow-ok)"/>
+        <!-- Zone 1 Artifacts -> Zone 5 Compare -->
+        <line x1="150" y1="482" x2="150" y2="594" stroke="#1e7a52" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-ok)"/>
+        <!-- Zone 5 Audit -> Official Pack -->
+        <line x1="642" y1="651" x2="670" y2="651" stroke="#1e7a52" stroke-width="1.5" marker-end="url(#arrow-ok)"/>
+        <line x1="940" y1="651" x2="968" y2="651" stroke="#bf4520" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
       </svg>
+    </div>
+
+    <div class="legend">
+      <span><i class="dot" style="background:#2e5aa8"></i>Zone 1 / Thanh Tâm (Bootstrap, Shell, Verifier)</span>
+      <span><i class="dot" style="background:#bf4520"></i>Zone 2 / Lead (Core Loop, Compactor, Pacer, ATIF)</span>
+      <span><i class="dot" style="background:#6a4ca3"></i>Phạm Duy (GUI 0..1000 &amp; Vision)</span>
+      <span><i class="dot" style="background:#d97706"></i>Phú Triệu (Prompts &amp; 6 L3 Skills)</span>
+      <span><i class="dot" style="background:#1e7a52"></i>Cẩm Tú (Eval, Pre-Pack Audit &amp; Runbook)</span>
     </div>
   </div>
 </body>

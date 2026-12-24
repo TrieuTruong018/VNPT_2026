@@ -1,0 +1,13 @@
+Metadata-Version: 2.4
+Name: track2-harness
+Version: 0.1.0
+Summary: VNPT AI Hackathon 2026 Track 2 — Adaptive Harbor Agent Harness
+Requires-Python: >=3.12
+Requires-Dist: openai>=1.60.0
+Requires-Dist: pillow>=10.0.0
+Requires-Dist: tenacity>=8.2.0
+Requires-Dist: pydantic>=2.7.0
+Requires-Dist: pypdf>=4.0.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0.0; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.23.0; extra == "dev"

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "track2-harness"
+version = "0.1.0"
+description = "VNPT AI Hackathon 2026 Track 2 — Adaptive Harbor Agent Harness"
+requires-python = ">=3.12"
+dependencies = [
+    "openai>=1.60.0",
+    "pillow>=10.0.0",
+    "tenacity>=8.2.0",
+    "pydantic>=2.7.0",
+    "pypdf>=4.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["track2_harness*", "eval*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

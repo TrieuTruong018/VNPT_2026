@@ -1,0 +1,111 @@
+{
+  "job_dir": "c:\\Users\\Admin\\HUIT - Học Tập\\Năm 4\\VNPT_AI\\data\\kit\\jobs\\baseline_terminus2",
+  "n_trials": 6,
+  "passed": 2,
+  "mean_reward": 1.0,
+  "total_tokens": 722407,
+  "avg_agent_duration_sec": 138.56,
+  "max_agent_duration_sec": 319.09,
+  "trials": [
+    {
+      "trial": "d1.tra-cuu-doanh-so.s0001__P8FwkCe",
+      "task_name": "d1.tra-cuu-doanh-so.s0001",
+      "reward": null,
+      "agent_duration_sec": 319.09,
+      "total_duration_sec": 340.31,
+      "exception_type": "RuntimeError",
+      "exception_message": "Failed to detect Docker platform: failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find th",
+      "has_trajectory": true,
+      "n_steps": 19,
+      "prompt_tokens": 486605,
+      "completion_tokens": 10157,
+      "total_tokens": 496762,
+      "model_name": "openai/vnptai-hackathon-2026/v-swift",
+      "verifier_summary": []
+    },
+    {
+      "trial": "d2.tra-nhieu-ma.s0004__gbQm5dp",
+      "task_name": "d2.tra-nhieu-ma.s0004",
+      "reward": 1.0,
+      "agent_duration_sec": 55.32,
+      "total_duration_sec": 94.8,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 10,
+      "prompt_tokens": 35843,
+      "completion_tokens": 2981,
+      "total_tokens": 38824,
+      "model_name": "openai/vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d3.chuyen-du-lieu-cu.s0004__e4mNsFE",
+      "task_name": "d3.chuyen-du-lieu-cu.s0004",
+      "reward": 1.0,
+      "agent_duration_sec": 128.99,
+      "total_duration_sec": 165.02,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 12,
+      "prompt_tokens": 165845,
+      "completion_tokens": 15807,
+      "total_tokens": 181652,
+      "model_name": "openai/vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d4.tong-tien-hoa-don.s0008__FpQUnUZ",
+      "task_name": "d4.tong-tien-hoa-don.s0008",
+      "reward": null,
+      "agent_duration_sec": 50.86,
+      "total_duration_sec": 65.77,
+      "exception_type": "RuntimeError",
+      "exception_message": "Failed to detect Docker platform: failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find th",
+      "has_trajectory": true,
+      "n_steps": 4,
+      "prompt_tokens": 4560,
+      "completion_tokens": 609,
+      "total_tokens": 5169,
+      "model_name": "openai/vnptai-hackathon-2026/v-swift",
+      "verifier_summary": []
+    },
+    {
+      "trial": "d5.xep-lich-phong-van.s0001__TWSMcDG",
+      "task_name": "d5.xep-lich-phong-van.s0001",
+      "reward": null,
+      "agent_duration_sec": null,
+      "total_duration_sec": 5.15,
+      "exception_type": "RuntimeError",
+      "exception_message": "Failed to detect Docker platform: failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find th",
+      "has_trajectory": false,
+      "n_steps": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "model_name": null,
+      "verifier_summary": []
+    },
+    {
+      "trial": "d6.huy-doi-don.s0002__gP3c4Hp",
+      "task_name": "d6.huy-doi-don.s0002",
+      "reward": null,
+      "agent_duration_sec": null,
+      "total_duration_sec": 4.39,
+      "exception_type": "RuntimeError",
+      "exception_message": "Failed to detect Docker platform: failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine; check if the path is correct and if the daemon is running: open //./pipe/dockerDesktopLinuxEngine: The system cannot find th",
+      "has_trajectory": false,
+      "n_steps": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0,
+      "model_name": null,
+      "verifier_summary": []
+    }
+  ]
+}

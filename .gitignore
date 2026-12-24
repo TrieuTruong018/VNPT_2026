@@ -25,3 +25,8 @@ cache/
 artifacts/
 submission.csv
 submission_time.csv
+
+# Track 2 starter kit & probe artifacts
+data/kit/
+data/kit.rar
+probes/results/*.png

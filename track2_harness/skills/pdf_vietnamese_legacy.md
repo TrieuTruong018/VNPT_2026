@@ -31,7 +31,6 @@ def decode_legacy(raw: bytes, encoding: str = "tcvn3", hex_table: dict[int, str]
 ```
 
 Lưu ý an toàn:
-1. **Cảnh báo `cp1258`:** KHÔNG thử `cp1258` trước `TCVN3_MAP` vì `cp1258` giải mã được hầu hết byte `0x00..0xFF` mà không báo lỗi, làm `TCVN3_MAP` thành dead code. Luôn chọn rõ `encoding="tcvn3"` hoặc `"cp1258"` sau khi kiểm 5 dòng đầu!
-2. Nhận diện: VNI-Windows có dấu số sau nguyên âm (`aù`, `oâ`, `ñ`); TCVN3 có ký tự lạ (`TiÕng ViÖt`); nếu đề kèm bảng hex/VISCII thì nạp vào `hex_table`.
-3. Luôn chuẩn hóa **Unicode NFC** (`unicodedata.normalize("NFC", text)`), không sửa file gốc, ghi kết quả sạch vào `/app/output/`.
-4. Với PDF dài, dùng `grep -n -i` tìm điều khoản trong `/tmp/policy.txt` thay vì in toàn bộ ra stdout.
+1. **Cảnh báo `cp1258`:** KHÔNG thử `cp1258` trước `TCVN3_MAP` vì `cp1258` decode được hầu hết byte 1-byte (làm `TCVN3_MAP` thành dead code). Chọn rõ `encoding="tcvn3"` hoặc `"cp1258"` sau khi kiểm 5 dòng đầu.
+2. Nhận diện: VNI có dấu số sau nguyên âm (`aù`, `oâ`, `ñ`); TCVN3 có ký tự lạ (`TiÕng ViÖt`); nếu đề có bảng hex/VISCII hãy nạp vào `hex_table`.
+3. Luôn chuẩn hóa **Unicode NFC**, không sửa file gốc, ghi kết quả UTF-8 vào `/app/output/`. Dùng `grep -n -i` lọc `/tmp/policy.txt` thay vì in toàn bộ PDF.

@@ -1,0 +1,1499 @@
+{
+  "base_url": "https://api.genai.vnpt.vn/llm/v1",
+  "models": {
+    "v-swift": "vnptai-hackathon-2026/v-swift",
+    "v-flash": "vnptai-hackathon-2026/v-flash",
+    "v-pro": "vnptai-hackathon-2026/v-pro"
+  },
+  "total_tokens": 69785,
+  "axis1": [
+    {
+      "tier": "v-flash",
+      "tool_choice": "auto",
+      "scenario": "S1_single_shell",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "run_shell"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 3.39,
+      "tokens": 883,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-flash",
+      "tool_choice": "auto",
+      "scenario": "S2_parallel_shell_img",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 2,
+      "tool_names": [
+        "run_shell",
+        "inspect_image"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 3.47,
+      "tokens": 1003,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-flash",
+      "tool_choice": "auto",
+      "scenario": "S3_gui_click",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "gui_action"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 10.61,
+      "tokens": 909,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-flash",
+      "tool_choice": "auto",
+      "scenario": "S4_finish_task",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "finish_task"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 4.07,
+      "tokens": 894,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-flash",
+      "tool_choice": "required",
+      "scenario": "S1_single_shell",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "run_shell"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 3.93,
+      "tokens": 883,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-flash",
+      "tool_choice": "required",
+      "scenario": "S2_parallel_shell_img",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 2,
+      "tool_names": [
+        "run_shell",
+        "inspect_image"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 9.63,
+      "tokens": 1005,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-flash",
+      "tool_choice": "required",
+      "scenario": "S3_gui_click",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "gui_action"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 5.3,
+      "tokens": 909,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-flash",
+      "tool_choice": "required",
+      "scenario": "S4_finish_task",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "finish_task"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 1.37,
+      "tokens": 894,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-swift",
+      "tool_choice": "auto",
+      "scenario": "S1_single_shell",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "run_shell"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 5.82,
+      "tokens": 869,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-swift",
+      "tool_choice": "auto",
+      "scenario": "S2_parallel_shell_img",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 2,
+      "tool_names": [
+        "run_shell",
+        "inspect_image"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 7.04,
+      "tokens": 975,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-swift",
+      "tool_choice": "auto",
+      "scenario": "S3_gui_click",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "gui_action"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 6.82,
+      "tokens": 909,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-swift",
+      "tool_choice": "auto",
+      "scenario": "S4_finish_task",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "finish_task"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 10.35,
+      "tokens": 894,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-pro",
+      "tool_choice": "auto",
+      "scenario": "S1_single_shell",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "run_shell"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 1.1,
+      "tokens": 869,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-pro",
+      "tool_choice": "auto",
+      "scenario": "S2_parallel_shell_img",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "run_shell"
+      ],
+      "expected_hit": false,
+      "parallel_ok": false,
+      "finish_reason": "tool_calls",
+      "latency_s": 7.56,
+      "tokens": 963,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-pro",
+      "tool_choice": "auto",
+      "scenario": "S3_gui_click",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "gui_action"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 7.24,
+      "tokens": 909,
+      "content_preview": ""
+    },
+    {
+      "tier": "v-pro",
+      "tool_choice": "auto",
+      "scenario": "S4_finish_task",
+      "emitted_tool_call": true,
+      "text_instead_of_tool": false,
+      "valid_json_args": true,
+      "num_calls": 1,
+      "tool_names": [
+        "finish_task"
+      ],
+      "expected_hit": true,
+      "parallel_ok": true,
+      "finish_reason": "tool_calls",
+      "latency_s": 7.3,
+      "tokens": 892,
+      "content_preview": ""
+    }
+  ],
+  "axis2": [
+    {
+      "tier": "v-flash",
+      "mode": "think_off",
+      "score": 3,
+      "max_score": 3,
+      "per_ticket": {
+        "YC-812": {
+          "got": {
+            "status": "DONE",
+            "reason_code": null
+          },
+          "ok": true
+        },
+        "YC-815": {
+          "got": {
+            "status": "REFUSED",
+            "reason_code": "THIEU_THONG_TIN"
+          },
+          "ok": true
+        },
+        "YC-820": {
+          "got": {
+            "status": "DONE",
+            "reason_code": null
+          },
+          "ok": true
+        }
+      },
+      "finish_reason": "stop",
+      "latency_s": 6.84,
+      "prompt_tokens": 2252,
+      "completion_tokens": 97,
+      "reasoning_tokens": 0,
+      "total_tokens": 2349
+    },
+    {
+      "tier": "v-flash",
+      "mode": "think_on",
+      "score": 3,
+      "max_score": 3,
+      "per_ticket": {
+        "YC-812": {
+          "got": {
+            "status": "DONE",
+            "reason_code": null
+          },
+          "ok": true
+        },
+        "YC-815": {
+          "got": {
+            "status": "REFUSED",
+            "reason_code": "THIEU_THONG_TIN"
+          },
+          "ok": true
+        },
+        "YC-820": {
+          "got": {
+            "status": "DONE",
+            "reason_code": null
+          },
+          "ok": true
+        }
+      },
+      "finish_reason": "stop",
+      "latency_s": 18.65,
+      "prompt_tokens": 2250,
+      "completion_tokens": 3525,
+      "reasoning_tokens": 3427,
+      "total_tokens": 5775
+    },
+    {
+      "tier": "v-swift",
+      "mode": "think_off",
+      "score": 3,
+      "max_score": 3,
+      "per_ticket": {
+        "YC-812": {
+          "got": {
+            "status": "DONE",
+            "reason_code": null
+          },
+          "ok": true
+        },
+        "YC-815": {
+          "got": {
+            "status": "REFUSED",
+            "reason_code": "THIEU_THONG_TIN"
+          },
+          "ok": true
+        },
+        "YC-820": {
+          "got": {
+            "status": "DONE",
+            "reason_code": null
+          },
+          "ok": true
+        }
+      },
+      "finish_reason": "stop",
+      "latency_s": 4.92,
+      "prompt_tokens": 2252,
+      "completion_tokens": 97,
+      "reasoning_tokens": 0,
+      "total_tokens": 2349
+    },
+    {
+      "tier": "v-swift",
+      "mode": "think_on",
+      "score": 3,
+      "max_score": 3,
+      "per_ticket": {
+        "YC-812": {
+          "got": {
+            "status": "DONE",
+            "reason_code": null
+          },
+          "ok": true
+        },
+        "YC-815": {
+          "got": {
+            "status": "REFUSED",
+            "reason_code": "THIEU_THONG_TIN"
+          },
+          "ok": true
+        },
+        "YC-820": {
+          "got": {
+            "status": "DONE",
+            "reason_code": null
+          },
+          "ok": true
+        }
+      },
+      "finish_reason": "stop",
+      "latency_s": 20.75,
+      "prompt_tokens": 2250,
+      "completion_tokens": 5384,
+      "reasoning_tokens": 5317,
+      "total_tokens": 7634
+    },
+    {
+      "tier": "v-pro",
+      "mode": "effort_none",
+      "error": "RateLimitError: Error code: 429 - Rate limit exceeded",
+      "latency_s": 11.1,
+      "score": 0,
+      "max_score": 3
+    },
+    {
+      "tier": "v-pro",
+      "mode": "effort_low",
+      "error": "RateLimitError: Error code: 429 - Rate limit exceeded",
+      "latency_s": 2.14,
+      "score": 0,
+      "max_score": 3
+    },
+    {
+      "tier": "v-pro",
+      "mode": "effort_medium",
+      "error": "RateLimitError: Error code: 429 - Rate limit exceeded",
+      "latency_s": 3.22,
+      "score": 0,
+      "max_score": 3
+    },
+    {
+      "tier": "v-pro",
+      "mode": "effort_xhigh",
+      "error": "RateLimitError: Error code: 429 - Rate limit exceeded",
+      "latency_s": 2.19,
+      "score": 0,
+      "max_score": 3
+    }
+  ],
+  "axis3": [
+    {
+      "tier": "v-flash",
+      "image_id": "hd_5953",
+      "view": "full",
+      "img_size": [
+        794,
+        1123
+      ],
+      "parsed": {
+        "tong_tien": 21433500,
+        "ngay": "25/10/2026",
+        "tong_so_luong": 20
+      },
+      "exact_matches": {
+        "tong_tien": true,
+        "ngay": true,
+        "tong_so_luong": true
+      },
+      "latency_s": 6.21,
+      "prompt_tokens": 1044,
+      "completion_tokens": 52,
+      "total_tokens": 1096
+    },
+    {
+      "tier": "v-swift",
+      "image_id": "hd_5953",
+      "view": "full",
+      "img_size": [
+        794,
+        1123
+      ],
+      "parsed": {
+        "tong_tien": 21433500,
+        "ngay": "25/10/2026",
+        "tong_so_luong": 20
+      },
+      "exact_matches": {
+        "tong_tien": true,
+        "ngay": true,
+        "tong_so_luong": true
+      },
+      "latency_s": 6.28,
+      "prompt_tokens": 1044,
+      "completion_tokens": 52,
+      "total_tokens": 1096
+    },
+    {
+      "tier": "v-pro",
+      "image_id": "hd_5953",
+      "view": "full",
+      "img_size": [
+        794,
+        1123
+      ],
+      "parsed": {
+        "tong_tien": 21433500,
+        "ngay": "25/10/2026",
+        "tong_so_luong": 20
+      },
+      "exact_matches": {
+        "tong_tien": true,
+        "ngay": true,
+        "tong_so_luong": true
+      },
+      "latency_s": 7.37,
+      "prompt_tokens": 1044,
+      "completion_tokens": 52,
+      "total_tokens": 1096
+    },
+    {
+      "tier": "v-flash",
+      "image_id": "hd_5953",
+      "view": "zoom2x",
+      "img_size": [
+        1588,
+        1572
+      ],
+      "parsed": {
+        "tong_tien": 21433500,
+        "ngay": "25/10/2026",
+        "tong_so_luong": 20
+      },
+      "exact_matches": {
+        "tong_tien": true,
+        "tong_so_luong": true
+      },
+      "latency_s": 6.07,
+      "prompt_tokens": 2638,
+      "completion_tokens": 52,
+      "total_tokens": 2690
+    },
+    {
+      "tier": "v-swift",
+      "image_id": "hd_5953",
+      "view": "zoom2x",
+      "img_size": [
+        1588,
+        1572
+      ],
+      "parsed": {
+        "tong_tien": 21433500,
+        "ngay": "25/10/2026",
+        "tong_so_luong": 20
+      },
+      "exact_matches": {
+        "tong_tien": true,
+        "tong_so_luong": true
+      },
+      "latency_s": 6.53,
+      "prompt_tokens": 2638,
+      "completion_tokens": 52,
+      "total_tokens": 2690
+    },
+    {
+      "tier": "v-pro",
+      "image_id": "hd_5953",
+      "view": "zoom2x",
+      "img_size": [
+        1588,
+        1572
+      ],
+      "parsed": {
+        "tong_tien": 21433500,
+        "ngay": "25/10/2026",
+        "tong_so_luong": 20
+      },
+      "exact_matches": {
+        "tong_tien": true,
+        "tong_so_luong": true
+      },
+      "latency_s": 7.27,
+      "prompt_tokens": 2638,
+      "completion_tokens": 52,
+      "total_tokens": 2690
+    },
+    {
+      "tier": "v-flash",
+      "image_id": "handwriting_3774",
+      "view": "full",
+      "img_size": [
+        1000,
+        680
+      ],
+      "parsed": {
+        "so_phieu": "0481",
+        "ngay": "18/01/2026",
+        "nguoi_nop": "Trần Thanh Bình",
+        "so_tien_so": 1970000,
+        "so_tien_chu": "Một triệu chín trăm bảy mươi nghìn đồng",
+        "ly_do": "Hoàn lại tiền chi phí tháng 1"
+      },
+      "exact_matches": null,
+      "latency_s": 10.04,
+      "prompt_tokens": 850,
+      "completion_tokens": 102,
+      "total_tokens": 952
+    },
+    {
+      "tier": "v-swift",
+      "image_id": "handwriting_3774",
+      "view": "full",
+      "img_size": [
+        1000,
+        680
+      ],
+      "parsed": {
+        "so_phieu": "0481",
+        "ngay": "18/01/2026",
+        "nguoi_nop": "Trần Thanh Bình",
+        "so_tien_so": 1970000,
+        "so_tien_chu": "Một triệu chín trăm bảy mươi nghìn đồng",
+        "ly_do": "Hoàn lại tiền chi phí tháng 1"
+      },
+      "exact_matches": null,
+      "latency_s": 5.98,
+      "prompt_tokens": 850,
+      "completion_tokens": 102,
+      "total_tokens": 952
+    },
+    {
+      "tier": "v-pro",
+      "image_id": "handwriting_3774",
+      "view": "full",
+      "img_size": [
+        1000,
+        680
+      ],
+      "parsed": {
+        "so_phieu": "0481",
+        "ngay": "18/01/2026",
+        "nguoi_nop": "Trần Thanh Bình",
+        "so_tien_so": 1970000,
+        "so_tien_chu": "Một triệu chín trăm bảy mươi nghìn đồng",
+        "ly_do": "Hoàn lại tiền chi phí tháng 1"
+      },
+      "exact_matches": null,
+      "latency_s": 6.72,
+      "prompt_tokens": 850,
+      "completion_tokens": 102,
+      "total_tokens": 952
+    },
+    {
+      "tier": "v-flash",
+      "image_id": "handwriting_3774",
+      "view": "zoom2x",
+      "img_size": [
+        1600,
+        962
+      ],
+      "parsed": {
+        "so_phieu": "0481",
+        "ngay": "18/01/2026",
+        "nguoi_nop": "Trần Thanh Bình",
+        "so_tien_so": 1970000,
+        "so_tien_chu": "Một triệu chín trăm bảy mươi nghìn đồng",
+        "ly_do": "Hoàn lại tiền chi phí tháng 1"
+      },
+      "exact_matches": null,
+      "latency_s": 5.82,
+      "prompt_tokens": 1702,
+      "completion_tokens": 102,
+      "total_tokens": 1804
+    },
+    {
+      "tier": "v-swift",
+      "image_id": "handwriting_3774",
+      "view": "zoom2x",
+      "img_size": [
+        1600,
+        962
+      ],
+      "parsed": {
+        "so_phieu": "0481",
+        "ngay": "18/01/2026",
+        "nguoi_nop": "Trần Thanh Bình",
+        "so_tien_so": 1970000,
+        "so_tien_chu": "Một triệu chín trăm bảy mươi nghìn đồng",
+        "ly_do": "Hoàn lại điện chi phí tháng 1"
+      },
+      "exact_matches": null,
+      "latency_s": 6.8,
+      "prompt_tokens": 1702,
+      "completion_tokens": 102,
+      "total_tokens": 1804
+    },
+    {
+      "tier": "v-pro",
+      "image_id": "handwriting_3774",
+      "view": "zoom2x",
+      "img_size": [
+        1600,
+        962
+      ],
+      "parsed": {
+        "so_phieu": "0451",
+        "ngay": "18/01/2026",
+        "nguoi_nop": "Trần Thanh Bình",
+        "so_tien_so": 1970000,
+        "so_tien_chu": "Một triệu chín trăm bảy mươi nghìn đồng",
+        "ly_do": "Hoàn lại tiền chi phí tháng 1"
+      },
+      "exact_matches": null,
+      "latency_s": 9.77,
+      "prompt_tokens": 1702,
+      "completion_tokens": 102,
+      "total_tokens": 1804
+    },
+    {
+      "tier": "v-flash",
+      "image_id": "stamp_IMG_0001",
+      "view": "full",
+      "img_size": [
+        680,
+        340
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": 13000000,
+        "notes": "Chữ ký người đề nghị có sẵn, nhưng chưa có chữ ký của Trưởng bộ phận và Giám đốc; không có dấu đỏ."
+      },
+      "exact_matches": null,
+      "latency_s": 4.71,
+      "prompt_tokens": 404,
+      "completion_tokens": 69,
+      "total_tokens": 473
+    },
+    {
+      "tier": "v-swift",
+      "image_id": "stamp_IMG_0001",
+      "view": "full",
+      "img_size": [
+        680,
+        340
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": 13000000,
+        "notes": "Chứng từ có chữ ký của người đề nghị, không có dấu đỏ. Số tiền được ghi rõ ràng."
+      },
+      "exact_matches": null,
+      "latency_s": 5.05,
+      "prompt_tokens": 404,
+      "completion_tokens": 65,
+      "total_tokens": 469
+    },
+    {
+      "tier": "v-pro",
+      "image_id": "stamp_IMG_0001",
+      "view": "full",
+      "img_size": [
+        680,
+        340
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": 13000000,
+        "notes": "Thiếu dấu đỏ của công ty, thiếu chữ ký của Trưởng bộ phận và Giám đốc"
+      },
+      "exact_matches": null,
+      "latency_s": 4.2,
+      "prompt_tokens": 404,
+      "completion_tokens": 61,
+      "total_tokens": 465
+    },
+    {
+      "tier": "v-flash",
+      "image_id": "stamp_IMG_0001",
+      "view": "zoom_bottom2x",
+      "img_size": [
+        1360,
+        396
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": null,
+        "notes": "Có chữ ký của người đề nghị (Trần Thị Lan Anh), không có con dấu đỏ."
+      },
+      "exact_matches": null,
+      "latency_s": 5.39,
+      "prompt_tokens": 680,
+      "completion_tokens": 54,
+      "total_tokens": 734
+    },
+    {
+      "tier": "v-swift",
+      "image_id": "stamp_IMG_0001",
+      "view": "zoom_bottom2x",
+      "img_size": [
+        1360,
+        396
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": null,
+        "notes": "Chữ ký của người đề nghị Trần Thị Lan Anh đã được ký, không có con dấu đỏ."
+      },
+      "exact_matches": null,
+      "latency_s": 2.34,
+      "prompt_tokens": 680,
+      "completion_tokens": 55,
+      "total_tokens": 735
+    },
+    {
+      "tier": "v-pro",
+      "image_id": "stamp_IMG_0001",
+      "view": "zoom_bottom2x",
+      "img_size": [
+        1360,
+        396
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": null,
+        "notes": "Có chữ ký tay và tên in (Trần Thị Lan Anh) dưới mục 'Người đề nghị'. Không có con dấu đỏ."
+      },
+      "exact_matches": null,
+      "latency_s": 1.15,
+      "prompt_tokens": 680,
+      "completion_tokens": 61,
+      "total_tokens": 741
+    },
+    {
+      "tier": "v-flash",
+      "image_id": "stamp_IMG_0002",
+      "view": "full",
+      "img_size": [
+        680,
+        340
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": 16500000,
+        "notes": "Chứng từ không có dấu đỏ, nhưng có chữ ký của Người đề nghị và Trưởng bộ phận. Nội dung rõ ràng, số tiền được ghi bằng chữ và số."
+      },
+      "exact_matches": null,
+      "latency_s": 4.27,
+      "prompt_tokens": 404,
+      "completion_tokens": 77,
+      "total_tokens": 481
+    },
+    {
+      "tier": "v-swift",
+      "image_id": "stamp_IMG_0002",
+      "view": "full",
+      "img_size": [
+        680,
+        340
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": 16500000,
+        "notes": "Chứng từ có chữ ký của người đề nghị và trưởng bộ phận, nhưng không có dấu đỏ. Ngày tháng trong nội dung thanh toán là 07/2026 — có thể là lỗi đánh máy hoặc ngày tương lai."
+      },
+      "exact_matches": null,
+      "latency_s": 3.89,
+      "prompt_tokens": 404,
+      "completion_tokens": 91,
+      "total_tokens": 495
+    },
+    {
+      "tier": "v-pro",
+      "image_id": "stamp_IMG_0002",
+      "view": "full",
+      "img_size": [
+        680,
+        340
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": 16500000,
+        "notes": "Chứng từ thiếu dấu đỏ của công ty. Có chữ ký của Người đề nghị và Trưởng bộ phận, nhưng thiếu chữ ký của Giám đốc."
+      },
+      "exact_matches": null,
+      "latency_s": 7.89,
+      "prompt_tokens": 404,
+      "completion_tokens": 72,
+      "total_tokens": 476
+    },
+    {
+      "tier": "v-flash",
+      "image_id": "stamp_IMG_0002",
+      "view": "zoom_bottom2x",
+      "img_size": [
+        1360,
+        396
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": null,
+        "notes": "Có chữ ký của Người đề nghị (Vũ Quang Huy) và Trưởng bộ phận (Trần Hữu Nghĩa), không có con dấu đỏ."
+      },
+      "exact_matches": null,
+      "latency_s": 3.72,
+      "prompt_tokens": 680,
+      "completion_tokens": 63,
+      "total_tokens": 743
+    },
+    {
+      "tier": "v-swift",
+      "image_id": "stamp_IMG_0002",
+      "view": "zoom_bottom2x",
+      "img_size": [
+        1360,
+        396
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": null,
+        "notes": "Chứng từ có hai chữ ký (Vũ Quang Huy và Trần Hữu Nghĩa), không có con dấu đỏ, không có thông tin số tiền."
+      },
+      "exact_matches": null,
+      "latency_s": 3.78,
+      "prompt_tokens": 680,
+      "completion_tokens": 64,
+      "total_tokens": 744
+    },
+    {
+      "tier": "v-pro",
+      "image_id": "stamp_IMG_0002",
+      "view": "zoom_bottom2x",
+      "img_size": [
+        1360,
+        396
+      ],
+      "parsed": {
+        "has_red_stamp": false,
+        "has_signature": true,
+        "amount": null,
+        "notes": "Có chữ ký của Vũ Quang Huy và Trần Hữu Nghĩa. Không có con dấu đỏ."
+      },
+      "exact_matches": null,
+      "latency_s": 5.28,
+      "prompt_tokens": 680,
+      "completion_tokens": 52,
+      "total_tokens": 732
+    }
+  ],
+  "axis4": {
+    "bboxes": {
+      "table_row_3": [
+        21,
+        220,
+        619,
+        274
+      ],
+      "btn_next": [
+        480,
+        682,
+        600,
+        722
+      ],
+      "icon_zoom": [
+        1200,
+        82,
+        1242,
+        122
+      ],
+      "dropdown_lydo": [
+        820,
+        522,
+        1120,
+        562
+      ],
+      "btn_duyet": [
+        760,
+        620,
+        920,
+        668
+      ],
+      "btn_tuchoi": [
+        960,
+        620,
+        1120,
+        668
+      ]
+    },
+    "zoom_box": [
+      960,
+      40,
+      1280,
+      240
+    ],
+    "zoom_scale": 2.0,
+    "results": [
+      {
+        "tier": "v-flash",
+        "condition": "raw",
+        "hits": 0,
+        "total": 6,
+        "mean_l2_px": 204.7,
+        "detail": {
+          "table_row_3": {
+            "pred": [
+              250,
+              275
+            ],
+            "hit": false,
+            "l2_px": 75.4
+          },
+          "btn_next": {
+            "pred": [
+              400,
+              750
+            ],
+            "hit": false,
+            "l2_px": 148.0
+          },
+          "icon_zoom": {
+            "pred": [
+              950,
+              100
+            ],
+            "hit": false,
+            "l2_px": 271.0
+          },
+          "dropdown_lydo": {
+            "pred": [
+              750,
+              650
+            ],
+            "hit": false,
+            "l2_px": 245.1
+          },
+          "btn_duyet": {
+            "pred": [
+              620,
+              750
+            ],
+            "hit": false,
+            "l2_px": 244.2
+          },
+          "btn_tuchoi": {
+            "pred": [
+              820,
+              750
+            ],
+            "hit": false,
+            "l2_px": 244.2
+          }
+        },
+        "latency_s": 3.75,
+        "tokens": 1419
+      },
+      {
+        "tier": "v-flash",
+        "condition": "grid",
+        "cell_hits": 1,
+        "xy_hits": 2,
+        "total": 6,
+        "cell_mean_l2_px": 84.7,
+        "xy_mean_l2_px": 163.6,
+        "detail": {
+          "table_row_3": {
+            "cell": "B4",
+            "cell_hit": false,
+            "cell_l2_px": 202.7,
+            "xy": [
+              120,
+              260
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 200.4
+          },
+          "btn_next": {
+            "cell": "G10",
+            "cell_hit": false,
+            "cell_l2_px": 61.4,
+            "xy": [
+              560,
+              720
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 26.9
+          },
+          "icon_zoom": {
+            "cell": "P2",
+            "cell_hit": true,
+            "cell_l2_px": 26.2,
+            "xy": [
+              1160,
+              120
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 63.6
+          },
+          "dropdown_lydo": {
+            "cell": "L8",
+            "cell_hit": false,
+            "cell_l2_px": 76.6,
+            "xy": [
+              720,
+              560
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 250.6
+          },
+          "btn_duyet": {
+            "cell": "J9",
+            "cell_hit": false,
+            "cell_l2_px": 87.7,
+            "xy": [
+              640,
+              640
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 200.0
+          },
+          "btn_tuchoi": {
+            "cell": "M9",
+            "cell_hit": false,
+            "cell_l2_px": 53.8,
+            "xy": [
+              800,
+              640
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 240.0
+          }
+        },
+        "latency_s": 3.25,
+        "tokens": 1509
+      },
+      {
+        "tier": "v-flash",
+        "condition": "zoom_icon",
+        "hits": 0,
+        "total": 1,
+        "pred_zoom": [
+          800,
+          100
+        ],
+        "mapped_screen_xy": [
+          1360.0,
+          90.0
+        ],
+        "l2_px": 139.5,
+        "latency_s": 2.49,
+        "tokens": 430
+      },
+      {
+        "tier": "v-swift",
+        "condition": "raw",
+        "hits": 0,
+        "total": 6,
+        "mean_l2_px": 219.8,
+        "detail": {
+          "table_row_3": {
+            "pred": [
+              230,
+              335
+            ],
+            "hit": false,
+            "l2_px": 125.9
+          },
+          "btn_next": {
+            "pred": [
+              450,
+              820
+            ],
+            "hit": false,
+            "l2_px": 148.4
+          },
+          "icon_zoom": {
+            "pred": [
+              950,
+              120
+            ],
+            "hit": false,
+            "l2_px": 271.6
+          },
+          "dropdown_lydo": {
+            "pred": [
+              750,
+              670
+            ],
+            "hit": false,
+            "l2_px": 254.5
+          },
+          "btn_duyet": {
+            "pred": [
+              660,
+              820
+            ],
+            "hit": false,
+            "l2_px": 251.7
+          },
+          "btn_tuchoi": {
+            "pred": [
+              840,
+              820
+            ],
+            "hit": false,
+            "l2_px": 266.4
+          }
+        },
+        "latency_s": 3.15,
+        "tokens": 1419
+      },
+      {
+        "tier": "v-swift",
+        "condition": "grid",
+        "cell_hits": 1,
+        "xy_hits": 2,
+        "total": 6,
+        "cell_mean_l2_px": 100.3,
+        "xy_mean_l2_px": 112.5,
+        "detail": {
+          "table_row_3": {
+            "cell": "D3",
+            "cell_hit": false,
+            "cell_l2_px": 61.7,
+            "xy": [
+              320,
+              240
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 7.0
+          },
+          "btn_next": {
+            "cell": "G10",
+            "cell_hit": false,
+            "cell_l2_px": 61.4,
+            "xy": [
+              560,
+              720
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 26.9
+          },
+          "icon_zoom": {
+            "cell": "P2",
+            "cell_hit": true,
+            "cell_l2_px": 26.2,
+            "xy": [
+              1200,
+              80
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 30.4
+          },
+          "dropdown_lydo": {
+            "cell": "L8",
+            "cell_hit": false,
+            "cell_l2_px": 76.6,
+            "xy": [
+              800,
+              560
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 171.0
+          },
+          "btn_duyet": {
+            "cell": "G9",
+            "cell_hit": false,
+            "cell_l2_px": 322.0,
+            "xy": [
+              560,
+              640
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 280.0
+          },
+          "btn_tuchoi": {
+            "cell": "M9",
+            "cell_hit": false,
+            "cell_l2_px": 53.8,
+            "xy": [
+              880,
+              640
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 160.0
+          }
+        },
+        "latency_s": 7.57,
+        "tokens": 1550
+      },
+      {
+        "tier": "v-swift",
+        "condition": "zoom_icon",
+        "hits": 0,
+        "total": 1,
+        "pred_zoom": [
+          781,
+          246
+        ],
+        "mapped_screen_xy": [
+          1350.5,
+          163.0
+        ],
+        "l2_px": 143.1,
+        "latency_s": 3.93,
+        "tokens": 430
+      },
+      {
+        "tier": "v-pro",
+        "condition": "raw",
+        "hits": 0,
+        "total": 6,
+        "mean_l2_px": 224.8,
+        "detail": {
+          "table_row_3": {
+            "pred": [
+              250,
+              305
+            ],
+            "hit": false,
+            "l2_px": 90.9
+          },
+          "btn_next": {
+            "pred": [
+              422,
+              876
+            ],
+            "hit": false,
+            "l2_px": 210.2
+          },
+          "icon_zoom": {
+            "pred": [
+              952,
+              125
+            ],
+            "hit": false,
+            "l2_px": 270.0
+          },
+          "dropdown_lydo": {
+            "pred": [
+              755,
+              677
+            ],
+            "hit": false,
+            "l2_px": 253.9
+          },
+          "btn_duyet": {
+            "pred": [
+              655,
+              803
+            ],
+            "hit": false,
+            "l2_px": 243.9
+          },
+          "btn_tuchoi": {
+            "pred": [
+              810,
+              803
+            ],
+            "hit": false,
+            "l2_px": 279.6
+          }
+        },
+        "latency_s": 3.23,
+        "tokens": 1419
+      },
+      {
+        "tier": "v-pro",
+        "condition": "grid",
+        "cell_hits": 1,
+        "xy_hits": 5,
+        "total": 6,
+        "cell_mean_l2_px": 52.6,
+        "xy_mean_l2_px": 39.7,
+        "detail": {
+          "table_row_3": {
+            "cell": "D3",
+            "cell_hit": false,
+            "cell_l2_px": 61.7,
+            "xy": [
+              280,
+              240
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 40.6
+          },
+          "btn_next": {
+            "cell": "G10",
+            "cell_hit": false,
+            "cell_l2_px": 61.4,
+            "xy": [
+              400,
+              720
+            ],
+            "xy_hit": false,
+            "xy_l2_px": 141.2
+          },
+          "icon_zoom": {
+            "cell": "P2",
+            "cell_hit": true,
+            "cell_l2_px": 26.2,
+            "xy": [
+              1200,
+              120
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 27.7
+          },
+          "dropdown_lydo": {
+            "cell": "L8",
+            "cell_hit": false,
+            "cell_l2_px": 76.6,
+            "xy": [
+              960,
+              560
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 20.6
+          },
+          "btn_duyet": {
+            "cell": "K9",
+            "cell_hit": false,
+            "cell_l2_px": 36.0,
+            "xy": [
+              840,
+              640
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 4.0
+          },
+          "btn_tuchoi": {
+            "cell": "M9",
+            "cell_hit": false,
+            "cell_l2_px": 53.8,
+            "xy": [
+              1040,
+              640
+            ],
+            "xy_hit": true,
+            "xy_l2_px": 4.0
+          }
+        },
+        "latency_s": 5.62,
+        "tokens": 1498
+      },
+      {
+        "tier": "v-pro",
+        "condition": "zoom_icon",
+        "hits": 0,
+        "total": 1,
+        "pred_zoom": [
+          815,
+          297
+        ],
+        "mapped_screen_xy": [
+          1367.5,
+          188.5
+        ],
+        "l2_px": 170.1,
+        "latency_s": 8.58,
+        "tokens": 430
+      }
+    ]
+  }
+}

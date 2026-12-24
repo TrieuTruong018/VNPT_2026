@@ -1,0 +1,27 @@
+{
+  "job_dir": "data\\kit\\jobs\\harness_v1_1_gui_smoke",
+  "n_trials": 1,
+  "passed": 0,
+  "mean_reward": 0.0,
+  "total_tokens": 362246,
+  "avg_agent_duration_sec": 540.14,
+  "max_agent_duration_sec": 540.14,
+  "trials": [
+    {
+      "trial": "d1.duyet-phieu-chi-gui.s0104__Qi6eK64",
+      "task_name": "d1.duyet-phieu-chi-gui.s0104",
+      "reward": null,
+      "agent_duration_sec": 540.14,
+      "total_duration_sec": 560.26,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 46,
+      "prompt_tokens": 358043,
+      "completion_tokens": 4203,
+      "total_tokens": 362246,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": []
+    }
+  ]
+}

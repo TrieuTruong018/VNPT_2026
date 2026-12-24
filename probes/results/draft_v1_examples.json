@@ -1,0 +1,123 @@
+{
+  "job_dir": "data\\kit\\jobs\\draft_v1_examples",
+  "n_trials": 6,
+  "passed": 4,
+  "mean_reward": 0.7083,
+  "total_tokens": 1302186,
+  "avg_agent_duration_sec": 111.99,
+  "max_agent_duration_sec": 190.72,
+  "trials": [
+    {
+      "trial": "d1.tra-cuu-doanh-so.s0001__FaXxRyT",
+      "task_name": "d1.tra-cuu-doanh-so.s0001",
+      "reward": 0.25,
+      "agent_duration_sec": 149.05,
+      "total_duration_sec": 182.72,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 28,
+      "prompt_tokens": 307133,
+      "completion_tokens": 12847,
+      "total_tokens": 319980,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 0.25, \"p\": 0.5, \"f\": 0, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d2.tra-nhieu-ma.s0004__8gxx2PL",
+      "task_name": "d2.tra-nhieu-ma.s0004",
+      "reward": 1.0,
+      "agent_duration_sec": 43.64,
+      "total_duration_sec": 67.89,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 8,
+      "prompt_tokens": 22504,
+      "completion_tokens": 1256,
+      "total_tokens": 23760,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d3.chuyen-du-lieu-cu.s0004__5d6kTSc",
+      "task_name": "d3.chuyen-du-lieu-cu.s0004",
+      "reward": 1.0,
+      "agent_duration_sec": 190.72,
+      "total_duration_sec": 216.24,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 29,
+      "prompt_tokens": 401479,
+      "completion_tokens": 30022,
+      "total_tokens": 431501,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d4.tong-tien-hoa-don.s0008__8XnrwNn",
+      "task_name": "d4.tong-tien-hoa-don.s0008",
+      "reward": 1.0,
+      "agent_duration_sec": 27.22,
+      "total_duration_sec": 53.53,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 6,
+      "prompt_tokens": 13642,
+      "completion_tokens": 492,
+      "total_tokens": 14134,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d5.xep-lich-phong-van.s0001__oQ5e7sa",
+      "task_name": "d5.xep-lich-phong-van.s0001",
+      "reward": 0.0,
+      "agent_duration_sec": 141.25,
+      "total_duration_sec": 169.19,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 38,
+      "prompt_tokens": 365298,
+      "completion_tokens": 4841,
+      "total_tokens": 370139,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "check lich:UV-01               0.00  w=1.0 bắt buộc  thiếu hoặc hỏng lich_phong_van.json",
+        "check lich:UV-02               0.00  w=1.0 bắt buộc  thiếu hoặc hỏng lich_phong_van.json",
+        "check lich:UV-03               0.00  w=1.0 bắt buộc  thiếu hoặc hỏng lich_phong_van.json",
+        "check khong_lich_thua          0.00  w=0.0 bắt buộc  thiếu file",
+        "reward.json {\"reward\": 0.0, \"p\": 0.0, \"f\": 0, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d6.huy-doi-don.s0002__jZVqg4M",
+      "task_name": "d6.huy-doi-don.s0002",
+      "reward": 1.0,
+      "agent_duration_sec": 120.05,
+      "total_duration_sec": 148.41,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 23,
+      "prompt_tokens": 138376,
+      "completion_tokens": 4296,
+      "total_tokens": 142672,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    }
+  ]
+}

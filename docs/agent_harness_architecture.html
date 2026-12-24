@@ -3,284 +3,795 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>VNPT Track 2 · Hybrid Agent Harness Architecture</title>
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <title>VNPT AI 2026 Track 2 — Agent Harness Architecture</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
-      --color-paper:   #f5f5f5;   /* white-smoke */
-      --color-ink:     #2d3142;   /* jet-black */
-      --color-muted:   #4f5d75;   /* blue-slate */
-      --color-accent:  #bf4520;   /* burnt-tangerine */
-      --font-sans:     'Geist', system-ui, sans-serif;
-      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
-      --font-mono:     'Geist Mono', ui-monospace, monospace;
+      --bg: #fafafa;
+      --surface: #ffffff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
     }
-
-    body {
+    html, body {
+      background: var(--bg);
+      color: var(--ink);
       font-family: var(--font-sans);
-      background: var(--color-paper);
-      color: var(--color-ink);
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
       min-height: 100vh;
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 3rem 2rem;
+      padding: 20px 24px 24px;
+      gap: 12px;
     }
-
-    .frame { max-width: 1320px; width: 100%; }
-    .diagram-container { width: 100%; overflow-x: auto; }
-
-    .eyebrow {
-      font-family: var(--font-mono);
-      font-size: 0.66rem;
+    .canvas-wrap {
+      width: 100%;
+      max-width: 1620px;
+      background: var(--bg);
+    }
+    svg.diagram {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: var(--bg);
+    }
+    .legend-bar {
+      width: 100%;
+      max-width: 1620px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 16px;
+      padding: 9px 16px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 11px;
+      color: #475569;
+    }
+    .legend-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      white-space: nowrap;
       font-weight: 500;
-      letter-spacing: 0.18em;
-      text-transform: uppercase;
-      color: var(--color-muted);
-      margin-bottom: 0.5rem;
     }
-
-    h1 {
-      font-family: var(--font-serif);
-      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
-      font-weight: 400;
-      letter-spacing: -0.02em;
-      line-height: 1.15;
-      color: var(--color-ink);
-      margin-bottom: 1.5rem;
+    .swatch {
+      width: 12px;
+      height: 12px;
+      border-radius: 3px;
+      display: inline-block;
+      border: 1px solid transparent;
     }
-
-    svg { width: 100%; min-width: 1280px; display: block; }
-
-    @media print {
-      .diagram-container { overflow-x: visible; }
-      svg { min-width: 0; }
+    .swatch-violet { background: #f5f3ff; border-color: #a78bfa; }
+    .swatch-amber  { background: #fffbeb; border-color: #f59e0b; }
+    .swatch-mint   { background: #ecfdf5; border-color: #34d399; }
+    .swatch-blue   { background: #eff6ff; border-color: #60a5fa; }
+    .swatch-orange { background: #fff7ed; border-color: #fb923c; }
+    .swatch-coral  { background: #fff5f2; border-color: #bf4520; border-width: 1.5px; }
+    .swatch-slate  { background: #f8fafc; border-color: #94a3b8; }
+    .line-sample {
+      width: 26px;
+      height: 10px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .legend-note {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #64748b;
     }
   </style>
 </head>
 <body>
-  <div class="frame">
-    <p class="eyebrow">Architecture · VNPT AI Track 2 — The Builder</p>
-    <h1>Hybrid Agent Harness for Quota-Bounded QA</h1>
+  <div class="canvas-wrap">
+    <svg class="diagram" viewBox="0 0 1600 960" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="VNPT AI 2026 Track 2 Agent Harness Architecture Diagram">
+      <defs>
+        <!-- Arrowhead markers -->
+        <marker id="arr-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" fill="#475569"/>
+        </marker>
+        <marker id="arr-dark" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" fill="#334155"/>
+        </marker>
+        <marker id="arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" fill="#bf4520"/>
+        </marker>
+        <marker id="arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" fill="#7c3aed"/>
+        </marker>
+        <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" fill="#2563eb"/>
+        </marker>
+        <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" fill="#d97706"/>
+        </marker>
+        <marker id="arr-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" fill="#ea580c"/>
+        </marker>
+        <marker id="arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 Z" fill="#059669"/>
+        </marker>
 
-    <div class="diagram-container">
-      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="vnpt-harness-arch-title vnpt-harness-arch-desc">
-        <title id="vnpt-harness-arch-title">Hybrid Agent Harness for Quota-Bounded QA</title>
-        <desc id="vnpt-harness-arch-desc">System architecture showing a local Docker pre-flight router, dual-path context engine, Python sandbox, and bounded harness controller cascading across VNPT Small and Large LLM APIs with logprobs-gated escalation.</desc>
-        <defs>
-          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
-          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
-          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
-        </defs>
+        <!-- Typography styles -->
+        <style>
+          .title { font-family: 'Inter', system-ui, sans-serif; font-size: 25px; font-weight: 700; fill: #0f172a; letter-spacing: -0.025em; }
+          .subtitle { font-family: 'Inter', system-ui, sans-serif; font-size: 12.5px; font-weight: 500; fill: #64748b; }
+          .bound-pill-txt { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10px; font-weight: 600; letter-spacing: 0.04em; }
+          .panel-pill-txt { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 9.5px; font-weight: 600; letter-spacing: 0.05em; }
+          .node-title { font-family: 'Inter', system-ui, sans-serif; font-size: 12.5px; font-weight: 600; fill: #0f172a; letter-spacing: -0.01em; }
+          .node-title-sm { font-family: 'Inter', system-ui, sans-serif; font-size: 11.5px; font-weight: 600; fill: #0f172a; letter-spacing: -0.01em; }
+          .node-cap { font-family: 'Inter', system-ui, sans-serif; font-size: 10.5px; font-weight: 400; fill: #64748b; }
+          .node-cap-mono { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 9.5px; font-weight: 500; fill: #64748b; }
+          .tier-tag { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 8.5px; font-weight: 600; letter-spacing: 0.05em; }
+          .flow-txt { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 9px; font-weight: 600; letter-spacing: 0.01em; }
+          .meta-chip { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10px; font-weight: 500; fill: #475569; }
+        </style>
+      </defs>
 
-        <!-- Clean paper background -->
-        <rect width="100%" height="100%" fill="#f5f5f5"/>
+      <!-- ================================================================
+           LAYER 0: CANVAS BACKGROUND & HEADER
+           ================================================================ -->
+      <rect x="0" y="0" width="1600" height="960" fill="#fafafa"/>
 
-        <!-- ZONES (drawn before arrows and nodes) -->
-        <!-- Zone 1: Local Docker Zero-LLM-Quota Tier -->
-        <rect x="220" y="60" width="232" height="520" rx="8"
-              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
-        <rect x="252" y="64" width="168" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="336" y="73" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace"
-              text-anchor="middle" letter-spacing="0.14em">LOCAL DOCKER · ZERO QUOTA</text>
+      <!-- Header -->
+      <text x="28" y="42" class="title">VNPT AI 2026 Track 2 — Agent Harness Architecture</text>
+      <text x="28" y="64" class="subtitle">Harbor 0.27.0 · 100 Docker Tasks (d1–d6) · Native Tool Calling · 150M Shared Quota</text>
 
-        <!-- Zone 2: Bounded Harness Control Plane -->
-        <rect x="512" y="236" width="528" height="152" rx="8"
-              fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
-        <rect x="696" y="240" width="160" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="776" y="249" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace"
-              text-anchor="middle" letter-spacing="0.14em">HARNESS CONTROL PLANE</text>
+      <!-- Subtle top-right runtime chips -->
+      <g transform="translate(1248, 28)">
+        <rect x="0" y="0" width="96" height="26" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+        <text x="48" y="16.5" text-anchor="middle" class="meta-chip">ATIF-v1.8</text>
+        <rect x="106" y="0" width="104" height="26" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+        <text x="158" y="16.5" text-anchor="middle" class="meta-chip">565s Budget</text>
+        <rect x="220" y="0" width="104" height="26" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+        <text x="272" y="16.5" text-anchor="middle" class="meta-chip">0..1000 GUI</text>
+      </g>
 
-        <!-- ARROWS (drawn before boxes, strictly orthogonal, zero crossings) -->
-        <!-- A1: Test Sample -> Router & Guard (primary flow) -->
-        <line x1="184" y1="324" x2="240" y2="324" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+      <!-- ================================================================
+           LAYER 1: OUTER BOUNDARIES & SUBSYSTEM PANELS (BACKGROUNDS)
+           ================================================================ -->
+      <g id="layer-backgrounds">
+        <!-- Outer Boundary 1: HOST HARNESS -->
+        <rect x="226" y="102" width="796" height="668" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="6 4"/>
 
-        <!-- A2: Router & Guard -> Dual-Path Context -->
-        <line x1="336" y1="284" x2="336" y2="176" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- Panel A: CORE LOOP (violet) -->
+        <rect x="248" y="136" width="752" height="224" rx="10" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.1"/>
 
-        <!-- A3: Dual-Path Context -> Harness Controller (top-left port x=576) -->
-        <path d="M 432,140 H 476 Q 484,140 484,148 V 208 Q 484,216 492,216 H 568 Q 576,216 576,224 V 284"
-              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- Panel C: OBSERVABILITY & LOGS (mint) — left under HarborEnvAdapter -->
+        <rect x="248" y="424" width="244" height="320" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.1"/>
 
-        <!-- A4: Router & Guard -> Harness Controller (primary flow) -->
-        <line x1="432" y1="324" x2="532" y2="324" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- Panel B: 5 COMPOSABLE TOOLS & SKILLS (amber) — right facing Task Container -->
+        <rect x="522" y="424" width="478" height="320" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.1"/>
 
-        <!-- A5: Harness Controller -> Python / SymPy Sandbox (optional STEM tool) -->
-        <path d="M 576,364 V 416 Q 576,424 568,424 H 344 Q 336,424 336,432 V 484"
-              fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+        <!-- Outer Boundary 2: VNPT LLM GATEWAY (blue) -->
+        <rect x="1118" y="102" width="454" height="338" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.4" stroke-dasharray="6 4"/>
 
-        <!-- A6: Harness Controller -> VNPT Small LLM (HTTP API) -->
-        <line x1="660" y1="284" x2="660" y2="176" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- Outer Boundary 3: TASK CONTAINER (orange) -->
+        <rect x="1118" y="476" width="454" height="294" rx="10" fill="#fff7ed" stroke="#fdba74" stroke-width="1.4" stroke-dasharray="6 4"/>
 
-        <!-- A7: Harness Controller -> VNPT Large LLM (HTTP API) -->
-        <line x1="660" y1="364" x2="660" y2="484" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- Bottom Strip: OFFLINE EVAL & SUBMISSION -->
+        <rect x="226" y="818" width="1346" height="112" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+      </g>
 
-        <!-- A8: VNPT Small LLM -> Verify & Escalate -->
-        <path d="M 724,140 H 916 Q 924,140 924,148 V 284"
-              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+      <!-- ================================================================
+           LAYER 2: ORTHOGONAL CONNECTORS & ARROWS (BEHIND ALL NODE CARDS)
+           ================================================================ -->
+      <g id="layer-connectors" fill="none" stroke-linecap="round" stroke-linejoin="round">
 
-        <!-- A9: VNPT Large LLM -> Verify & Escalate (lower right port y=532) -->
-        <path d="M 724,532 H 916 Q 924,532 924,524 V 364"
-              fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- 1. track2 CLI -> HarborEnvAdapter -->
+        <path d="M 176 254 H 266" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
 
-        <!-- A10: Verify & Escalate -> VNPT Large LLM (bounded escalation max +1, upper right port y=504) -->
-        <path d="M 828,324 H 788 Q 780,324 780,332 V 496 Q 780,504 772,504 H 724"
-              fill="none" stroke="#bf4520" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-accent)"/>
+        <!-- 2. Task Bundle -> HarborEnvAdapter -->
+        <path d="M 176 382 H 196 Q 204 382 204 374 V 284 Q 204 276 212 276 H 266" stroke="#475569" stroke-width="1.6" marker-end="url(#arr-slate)"/>
 
-        <!-- A11: Verify & Escalate -> Submission Out (primary flow) -->
-        <line x1="1020" y1="324" x2="1096" y2="324" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <!-- 3. HarborEnvAdapter -> VNPTAgent Loop -->
+        <path d="M 444 254 H 502" stroke="#475569" stroke-width="1.8" marker-end="url(#arr-slate)"/>
 
-        <!-- ARROW LABELS (every label on opaque paper mask, >=6px gap from stroke, clear of nodes) -->
-        <!-- A1 label -->
-        <rect x="196" y="304" width="32" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="212" y="313" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ITEM</text>
+        <!-- 4. L1 route: VNPTAgent Loop -> Selective Router -->
+        <path d="M 708 224 H 738 Q 746 224 746 216 V 208 Q 746 200 754 200 H 786" stroke="#bf4520" stroke-width="1.8" marker-end="url(#arr-coral)"/>
 
-        <!-- A2 label -->
-        <rect x="344" y="224" width="56" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="372" y="233" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">RETRIEVE</text>
+        <!-- 5. L2 compact: VNPTAgent Loop -> ContextCompactor (dashed violet) -->
+        <path d="M 708 284 H 738 Q 746 284 746 292 V 292 Q 746 300 754 300 H 786" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr-violet)"/>
 
-        <!-- A3 label -->
-        <rect x="496" y="196" width="64" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="528" y="205" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">TOP-K CTX</text>
+        <!-- 6. T0 bootstrap: HarborEnvAdapter -> Turn 0 Bootstrap (clear of TASK CONTAINER pill) -->
+        <path d="M 400 294 V 370 Q 400 378 408 378 H 1054 Q 1062 378 1062 386 V 450 Q 1062 458 1070 458 H 1196 Q 1204 458 1204 466 V 516" stroke="#ea580c" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr-orange)"/>
 
-        <!-- A4 label -->
-        <rect x="460" y="304" width="44" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="482" y="313" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ROUTE</text>
+        <!-- Clean halo masks under L3 & L4 crossing T0 line at y=378 -->
+        <path d="M 542 369 V 387" stroke="#f8fafc" stroke-width="7"/>
+        <path d="M 650 369 V 387" stroke="#f8fafc" stroke-width="7"/>
 
-        <!-- A5 label -->
-        <rect x="424" y="404" width="64" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="456" y="413" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">STEM TOOL</text>
+        <!-- 7. L4 write ATIF: VNPTAgent Loop -> Panel C top border (clear of pill at 268..438) -->
+        <path d="M 542 306 V 390 Q 542 398 534 398 H 470 Q 462 398 462 406 V 424" stroke="#059669" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr-emerald)"/>
 
-        <!-- A6 label -->
-        <rect x="668" y="196" width="80" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="708" y="205" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SMALL · 60/H</text>
+        <!-- 8. L3 tool call: VNPTAgent Loop -> Panel B top border (clear of pill at 542..764) -->
+        <path d="M 650 306 V 390 Q 650 398 658 398 H 784 Q 792 398 792 406 V 424" stroke="#d97706" stroke-width="1.8" marker-end="url(#arr-amber)"/>
 
-        <!-- A7 label -->
-        <rect x="668" y="432" width="80" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="708" y="441" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LARGE · 40/H</text>
+        <!-- 9. Selective Router -> v-swift (straight horizontal, primary blue) -->
+        <path d="M 980 173 H 1144" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
 
-        <!-- A8 label -->
-        <rect x="784" y="120" width="84" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="826" y="129" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LOGPROBS+ANS</text>
+        <!-- 10. Selective Router -> VProPacer (solid blue, paced) -->
+        <path d="M 980 218 H 1038 Q 1046 218 1046 226 V 251 Q 1046 259 1054 259 H 1144" stroke="#2563eb" stroke-width="1.7" marker-end="url(#arr-blue)"/>
 
-        <!-- A9 label -->
-        <rect x="792" y="540" width="64" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="824" y="549" fill="#5a6580" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">LARGE ANS</text>
+        <!-- 11. VProPacer -> v-pro -->
+        <path d="M 1316 259 H 1354" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)"/>
 
-        <!-- A10 label -->
-        <rect x="788" y="432" width="76" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="826" y="441" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">ESCALATE +1</text>
+        <!-- 12. C1 summary: ContextCompactor -> v-flash (dashed blue) -->
+        <path d="M 980 300 H 1024 Q 1032 300 1032 308 V 337 Q 1032 345 1040 345 H 1144" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr-blue)"/>
 
-        <!-- A11 label -->
-        <rect x="1038" y="304" width="40" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="1058" y="313" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">FINAL</text>
+        <!-- 13. G1 shell/exec: run_shell -> Task Container (straight horizontal, solid orange-amber) -->
+        <path d="M 980 490 H 1118" stroke="#d97706" stroke-width="1.8" marker-end="url(#arr-amber)"/>
 
-        <!-- NODES (9 total <= budget; drawn after arrows) -->
-        <!-- N1: Test Sample (Input) -->
-        <rect x="40" y="284" width="144" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="40" y="284" width="144" height="80" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
-        <rect x="48" y="292" width="24" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
-        <text x="60" y="301" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">IN</text>
-        <text x="112" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Test Sample</text>
-        <text x="112" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">private_test.json</text>
+        <!-- 14. G2 screenshot: gui_action <-> 2 GUI Desktops (bidirectional through middle slot y=625) -->
+        <path d="M 980 582 H 1046 Q 1054 582 1054 590 V 617 Q 1054 625 1062 625 H 1445 Q 1453 625 1453 633 V 640" stroke="#ea580c" stroke-width="1.7" marker-start="url(#arr-orange)" marker-end="url(#arr-orange)"/>
 
-        <!-- N2: Dual-Path Context (Store / Context) -->
-        <rect x="240" y="104" width="192" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="240" y="104" width="192" height="72" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
-        <rect x="248" y="112" width="28" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
-        <text x="262" y="121" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CTX</text>
-        <text x="336" y="144" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Dual-Path Context</text>
-        <text x="336" y="160" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">RC rerank · KB · Emb 500/m</text>
+        <!-- 15. E1 compare: Panel C Observability -> compare_runs.py (dashed emerald) -->
+        <path d="M 370 744 V 838" stroke="#059669" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arr-emerald)"/>
 
-        <!-- N3: Router & Guard (Backend) -->
-        <rect x="240" y="284" width="192" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="240" y="284" width="192" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="248" y="292" width="36" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
-        <text x="266" y="301" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">ROUTE</text>
-        <text x="336" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Router &amp; Guard</text>
-        <text x="336" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">task type · refusal trap</text>
+        <!-- 16. Output gate: finish_task -> pre_pack_audit.py (dashed slate) -->
+        <path d="M 761 712 V 786 Q 761 794 769 794 H 888 Q 896 794 896 802 V 838" stroke="#475569" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arr-slate)"/>
 
-        <!-- N4: Python / SymPy Sandbox (Backend Tool) -->
-        <rect x="240" y="484" width="192" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="240" y="484" width="192" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <rect x="248" y="492" width="32" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
-        <text x="264" y="501" fill="#2d3142" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TOOL</text>
-        <text x="336" y="524" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Python / SymPy</text>
-        <text x="336" y="540" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">local sandbox · LaTeX</text>
+        <!-- 17. E2 audit: compare_runs.py -> pre_pack_audit.py -->
+        <path d="M 600 873 H 756" stroke="#334155" stroke-width="1.8" marker-end="url(#arr-dark)"/>
 
-        <!-- N5: Harness Controller (Focal #1) -->
-        <rect x="532" y="284" width="192" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="532" y="284" width="192" height="80" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
-        <rect x="540" y="292" width="32" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
-        <text x="556" y="301" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CORE</text>
-        <text x="628" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Harness Controller</text>
-        <text x="628" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">quota · prompt · 1-pass</text>
+        <!-- 18. E3 pack zip: pre_pack_audit.py -> track2 submit pack -->
+        <path d="M 1036 873 H 1192" stroke="#334155" stroke-width="1.8" marker-end="url(#arr-dark)"/>
+      </g>
 
-        <!-- N6: Verify & Escalate Gate (Focal #2) -->
-        <rect x="828" y="284" width="192" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="828" y="284" width="192" height="80" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.2"/>
-        <rect x="836" y="292" width="32" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
-        <text x="852" y="301" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GATE</text>
-        <text x="924" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Verify &amp; Escalate</text>
-        <text x="924" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">logprobs · parser · max +1</text>
+      <!-- ================================================================
+           LAYER 3: BOUNDARY HEADER PILLS, PANEL LABELS & ALL NODE CARDS
+           ================================================================ -->
+      <g id="layer-nodes">
 
-        <!-- N7: VNPT Small LLM (External API) -->
-        <rect x="532" y="104" width="192" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="532" y="104" width="192" height="72" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
-        <rect x="540" y="112" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.22)" stroke-width="0.8"/>
-        <text x="554" y="121" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">API</text>
-        <text x="628" y="144" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">VNPT Small LLM</text>
-        <text x="628" y="160" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">60 req/h · 1000/day</text>
+        <!-- ── BOUNDARY HEADER PILLS ──────────────────────────────────── -->
+        <!-- HOST HARNESS pill -->
+        <g transform="translate(248, 89)">
+          <rect x="0" y="0" width="292" height="25" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1.1"/>
+          <!-- Python emblem icon -->
+          <g transform="translate(9, 5)">
+            <path d="M7.5 1C4.5 1 4.7 2.3 4.7 2.3L4.7 3.7H7.6V4.2H3.5C3.5 4.2 1.5 4 1.5 7C1.5 10 3.2 9.9 3.2 9.9H4.3V8.4C4.3 8.4 4.2 6.7 6 6.7H8.8C8.8 6.7 10.4 6.7 10.4 5.1V2.6C10.4 2.6 10.6 1 7.5 1ZM5.9 2.1A0.5 0.5 0 1 1 5.9 3.1A0.5 0.5 0 1 1 5.9 2.1Z" fill="#3776ab"/>
+            <path d="M7.5 14C10.5 14 10.3 12.7 10.3 12.7L10.3 11.3H7.4V10.8H11.5C11.5 10.8 13.5 11 13.5 8C13.5 5 11.8 5.1 11.8 5.1H10.7V6.6C10.7 6.6 10.8 8.3 9 8.3H6.2C6.2 8.3 4.6 8.3 4.6 9.9V12.4C4.6 12.4 4.4 14 7.5 14ZM9.1 12.9A0.5 0.5 0 1 1 9.1 11.9A0.5 0.5 0 1 1 9.1 12.9Z" fill="#eab308"/>
+          </g>
+          <text x="30" y="16" class="bound-pill-txt" fill="#334155">HOST HARNESS · Harbor 0.27.0 · Py 3.12</text>
+        </g>
 
-        <!-- N8: VNPT Large LLM (External API) -->
-        <rect x="532" y="484" width="192" height="72" rx="6" fill="#f5f5f5"/>
-        <rect x="532" y="484" width="192" height="72" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
-        <rect x="540" y="492" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.22)" stroke-width="0.8"/>
-        <text x="554" y="501" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">API</text>
-        <text x="628" y="524" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">VNPT Large LLM</text>
-        <text x="628" y="540" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">40 req/h · 500/day</text>
+        <!-- VNPT LLM GATEWAY pill -->
+        <g transform="translate(1140, 89)">
+          <rect x="0" y="0" width="334" height="25" rx="6" fill="#ffffff" stroke="#93c5fd" stroke-width="1.1"/>
+          <!-- Cloud/Spark icon -->
+          <g transform="translate(9, 5)">
+            <path d="M4.2 11.5H11.2A2.6 2.6 0 0 0 11.5 6.3A3.5 3.5 0 0 0 4.8 5.5A2.7 2.7 0 0 0 4.2 11.5Z" fill="#dbeafe" stroke="#2563eb" stroke-width="1.3" stroke-linejoin="round"/>
+            <circle cx="8" cy="8.8" r="1.2" fill="#2563eb"/>
+          </g>
+          <text x="30" y="16" class="bound-pill-txt" fill="#1d4ed8">VNPT LLM GATEWAY · 150M SHARED QUOTA</text>
+        </g>
+        <!-- Tiny domain tag inside gateway top-right -->
+        <text x="1552" y="122" text-anchor="end" class="node-cap-mono" style="fill:#60a5fa;">api.genai.vnpt.vn</text>
 
-        <!-- N9: Submission Output (Input/Output) -->
-        <rect x="1096" y="284" width="144" height="80" rx="6" fill="#f5f5f5"/>
-        <rect x="1096" y="284" width="144" height="80" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
-        <rect x="1104" y="292" width="28" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
-        <text x="1118" y="301" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">OUT</text>
-        <text x="1168" y="328" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Submission Out</text>
-        <text x="1168" y="346" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">submission[_time].csv</text>
+        <!-- TASK CONTAINER pill (right-aligned, clear of T0 bootstrap drop at x=1204) -->
+        <g transform="translate(1254, 463)">
+          <rect x="0" y="0" width="298" height="25" rx="6" fill="#ffffff" stroke="#fdba74" stroke-width="1.1"/>
+          <!-- Docker whale vector icon -->
+          <g transform="translate(8, 5)">
+            <rect x="3.2" y="3.5" width="2.2" height="2" rx="0.3" fill="#0ea5e9"/>
+            <rect x="5.9" y="3.5" width="2.2" height="2" rx="0.3" fill="#0ea5e9"/>
+            <rect x="8.6" y="3.5" width="2.2" height="2" rx="0.3" fill="#0ea5e9"/>
+            <rect x="5.9" y="1" width="2.2" height="2" rx="0.3" fill="#0ea5e9"/>
+            <path d="M1.2 6.6H12.2C12.8 6.6 13.7 6.3 14.3 5.5C14.7 6.2 14.5 7.4 13.6 8.1C12.7 10.6 10.4 12.2 7 12.2C3.2 12.2 1 10 1.2 6.6Z" fill="#0284c7"/>
+            <circle cx="4.3" cy="8.5" r="0.65" fill="#ffffff"/>
+          </g>
+          <text x="30" y="16" class="bound-pill-txt" fill="#c2410c">TASK CONTAINER · Docker Sandbox · 600s</text>
+        </g>
 
-        <!-- LEGEND STRIP (bottom 60px safe area) -->
-        <line x1="40" y1="624" x2="1240" y2="624" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
-        <text x="40" y="644" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND</text>
+        <!-- OFFLINE EVAL & SUBMISSION pill (clear between E1 x=370 and output gate x=896) -->
+        <g transform="translate(492, 805)">
+          <rect x="0" y="0" width="212" height="24" rx="6" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.1"/>
+          <text x="106" y="15.5" text-anchor="middle" class="bound-pill-txt" fill="#475569">OFFLINE EVAL &amp; SUBMISSION</text>
+        </g>
 
-        <rect x="40" y="660" width="14" height="10" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
-        <text x="60" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Focal harness core</text>
+        <!-- ── SUBSYSTEM PANEL LABEL PILLS ────────────────────────────── -->
+        <!-- Panel A pill -->
+        <g transform="translate(268, 125)">
+          <rect x="0" y="0" width="166" height="21" rx="5" fill="#ffffff" stroke="#c4b5fd" stroke-width="1"/>
+          <text x="83" y="14" text-anchor="middle" class="panel-pill-txt" fill="#6d28d9">CORE LOOP · agent.py</text>
+        </g>
 
-        <rect x="188" y="660" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
-        <text x="208" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Local compute / tool</text>
+        <!-- Panel C pill -->
+        <g transform="translate(268, 413)">
+          <rect x="0" y="0" width="170" height="21" rx="5" fill="#ffffff" stroke="#6ee7b7" stroke-width="1"/>
+          <text x="85" y="14" text-anchor="middle" class="panel-pill-txt" fill="#047857">OBSERVABILITY &amp; LOGS</text>
+        </g>
 
-        <rect x="344" y="660" width="14" height="10" rx="2" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
-        <text x="364" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Context / offline KB</text>
+        <!-- Panel B pill -->
+        <g transform="translate(542, 413)">
+          <rect x="0" y="0" width="222" height="21" rx="5" fill="#ffffff" stroke="#fcd34d" stroke-width="1"/>
+          <text x="111" y="14" text-anchor="middle" class="panel-pill-txt" fill="#b45309">5 COMPOSABLE TOOLS &amp; SKILLS</text>
+        </g>
 
-        <rect x="496" y="660" width="14" height="10" rx="2" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
-        <text x="516" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">External VNPT API</text>
+        <!-- ── LEFT EXTERNAL ACTORS ───────────────────────────────────── -->
+        <!-- track2 CLI -->
+        <g transform="translate(20, 214)">
+          <rect width="156" height="80" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+          <rect x="11" y="15" width="31" height="31" rx="7" fill="#f1f5f9"/>
+          <!-- CLI User / Terminal icon -->
+          <g transform="translate(16.5, 20.5)" stroke="#334155" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="1.5" y="2" width="17" height="14" rx="2.5"/>
+            <path d="M5.5 6.8L8.5 9.2L5.5 11.6"/>
+            <path d="M10.5 11.6H14"/>
+          </g>
+          <text x="49" y="29" class="node-title">track2 CLI</text>
+          <text x="49" y="43" class="node-cap-mono">run / batch</text>
+          <text x="11" y="66" class="node-cap">Entry command · resume</text>
+        </g>
 
-        <rect x="636" y="660" width="14" height="10" rx="2" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
-        <text x="656" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Input / output</text>
+        <!-- Task Bundle -->
+        <g transform="translate(20, 342)">
+          <rect width="156" height="80" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+          <rect x="11" y="15" width="31" height="31" rx="7" fill="#fef3c7"/>
+          <!-- Folder Bundle icon -->
+          <g transform="translate(16.5, 20.5)" stroke="#b45309" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 5.5A1.5 1.5 0 0 1 3.5 4H7.5L9.5 6H16.5A1.5 1.5 0 0 1 18 7.5V15A1.5 1.5 0 0 1 16.5 16.5H3.5A1.5 1.5 0 0 1 2 15Z"/>
+            <path d="M6.5 10.8H13.5M6.5 13.3H10.5"/>
+          </g>
+          <text x="49" y="29" class="node-title">Task Bundle</text>
+          <text x="49" y="43" class="node-cap-mono" font-size="9">100 tasks · d1–d6</text>
+          <text x="11" y="66" class="node-cap">Read-only kit dataset</text>
+        </g>
 
-        <line x1="752" y1="665" x2="780" y2="665" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
-        <text x="788" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Primary path</text>
+        <!-- ── PANEL A: CORE LOOP NODES ───────────────────────────────── -->
+        <!-- HarborEnvAdapter -->
+        <g transform="translate(266, 214)">
+          <rect width="178" height="80" rx="8" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+          <rect x="12" y="22" width="34" height="34" rx="7" fill="#ede9fe"/>
+          <!-- Plug / Adapter icon -->
+          <g transform="translate(19, 29)" stroke="#6d28d9" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 2V6M14 2V6"/>
+            <path d="M4 6H16V10A6 6 0 0 1 10 16A6 6 0 0 1 4 10Z"/>
+            <path d="M10 16V19"/>
+          </g>
+          <text x="55" y="35" class="node-title-sm">HarborEnvAdapter</text>
+          <text x="55" y="51" class="node-cap">return_code &amp; timeout</text>
+        </g>
 
-        <line x1="880" y1="665" x2="908" y2="665" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
-        <text x="916" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">LLM API call</text>
+        <!-- VNPTAgent Loop (FOCAL NODE — coral accent) -->
+        <g transform="translate(502, 202)">
+          <rect width="206" height="104" rx="9" fill="#fff5f2" stroke="#bf4520" stroke-width="2"/>
+          <rect x="14" y="14" width="36" height="36" rx="8" fill="#bf4520"/>
+          <!-- Loop / cycle icon -->
+          <g transform="translate(21, 21)" stroke="#ffffff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 11A7 7 0 1 1 15.6 5.7"/>
+            <path d="M18 2.5V6.5H14"/>
+            <circle cx="11" cy="11" r="1.8" fill="#ffffff" stroke="none"/>
+          </g>
+          <rect x="142" y="11" width="50" height="16" rx="4" fill="#fee2d5"/>
+          <text x="167" y="22" text-anchor="middle" class="tier-tag" fill="#bf4520">CORE</text>
+          <text x="59" y="43" class="node-title-sm" style="font-size:12.5px;fill:#9a3412;">VNPTAgent Loop</text>
+          <line x1="14" y1="60" x2="192" y2="60" stroke="#f5cfc2" stroke-width="1"/>
+          <text x="14" y="77" class="node-cap-mono" style="fill:#7c2d12;">565s deadline · 36 steps</text>
+          <text x="14" y="92" class="node-cap" style="fill:#9a3412;">Native OpenAI tool calling</text>
+        </g>
 
-        <line x1="1008" y1="665" x2="1036" y2="665" stroke="#bf4520" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow-accent)"/>
-        <text x="1044" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Bounded escalation</text>
+        <!-- Selective Router -->
+        <g transform="translate(786, 162)">
+          <rect width="194" height="76" rx="8" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#ede9fe"/>
+          <!-- Split / Router icon -->
+          <g transform="translate(19, 28)" stroke="#6d28d9" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="4" cy="10" r="2"/>
+            <circle cx="16" cy="4.5" r="2"/>
+            <circle cx="16" cy="15.5" r="2"/>
+            <path d="M6 10H9.5Q11 10 11 8.5V6Q11 4.5 12.5 4.5H14"/>
+            <path d="M6 10H9.5Q11 10 11 11.5V14Q11 15.5 12.5 15.5H14"/>
+          </g>
+          <text x="55" y="34" class="node-title">Selective Router</text>
+          <text x="55" y="50" class="node-cap">Turn 1 · GUI · Rescue</text>
+        </g>
 
-        <line x1="1164" y1="665" x2="1192" y2="665" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
-        <text x="1200" y="668" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Tool</text>
-      </svg>
-    </div>
+        <!-- ContextCompactor -->
+        <g transform="translate(786, 262)">
+          <rect width="194" height="76" rx="8" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#ede9fe"/>
+          <!-- Compress / Layers icon -->
+          <g transform="translate(19, 28)" stroke="#6d28d9" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6.5L10 3L17 6.5L10 10Z"/>
+            <path d="M3 10.5L10 14L17 10.5"/>
+            <path d="M3 14.2L10 17.7L17 14.2"/>
+          </g>
+          <text x="55" y="34" class="node-title">ContextCompactor</text>
+          <text x="55" y="50" class="node-cap">Masking · 36K → v-flash</text>
+        </g>
+
+        <!-- ── PANEL C: OBSERVABILITY & LOGS NODES (left) ─────────────── -->
+        <!-- TrajectoryWriter -->
+        <g transform="translate(268, 452)">
+          <rect width="204" height="76" rx="8" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#d1fae5"/>
+          <!-- Document / ATIF icon -->
+          <g transform="translate(19, 28)" stroke="#047857" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4.5 2.5H12.5L16 6V17.5H4.5Z"/>
+            <path d="M12 2.5V6.5H16"/>
+            <path d="M7.5 10.5H13M7.5 13.8H11.5"/>
+          </g>
+          <text x="55" y="34" class="node-title">TrajectoryWriter</text>
+          <text x="55" y="50" class="node-cap">ATIF-v1.8 · atomic flush</text>
+        </g>
+
+        <!-- Sanitizer -->
+        <g transform="translate(268, 544)">
+          <rect width="204" height="76" rx="8" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#d1fae5"/>
+          <!-- Shield / Redact icon -->
+          <g transform="translate(19, 28)" stroke="#047857" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 2L16.5 4.8V9.5C16.5 13.5 13.8 16.5 10 18C6.2 16.5 3.5 13.5 3.5 9.5V4.8Z"/>
+            <path d="M7.2 10L9.2 12L13 8"/>
+          </g>
+          <text x="55" y="34" class="node-title">Sanitizer</text>
+          <text x="55" y="50" class="node-cap">strip base64 · redact sk-</text>
+        </g>
+
+        <!-- AgentContext -->
+        <g transform="translate(268, 636)">
+          <rect width="204" height="76" rx="8" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#d1fae5"/>
+          <!-- Bar chart metrics icon -->
+          <g transform="translate(19, 28)" stroke="#047857" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 17H17"/>
+            <rect x="4.5" y="10" width="2.8" height="7" rx="0.6"/>
+            <rect x="8.6" y="6" width="2.8" height="11" rx="0.6"/>
+            <rect x="12.7" y="3.5" width="2.8" height="13.5" rx="0.6"/>
+          </g>
+          <text x="55" y="34" class="node-title">AgentContext</text>
+          <text x="55" y="50" class="node-cap">token &amp; cost metrics</text>
+        </g>
+
+        <!-- ── PANEL B: 5 COMPOSABLE TOOLS & SKILLS (right) ───────────── -->
+        <!-- Row 1 Left: inspect_image -->
+        <g transform="translate(542, 452)">
+          <rect width="204" height="76" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#fef3c7"/>
+          <!-- Eye / Image icon -->
+          <g transform="translate(19, 28)" stroke="#b45309" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1.8 10C3.8 6.2 6.8 4.2 10 4.2C13.2 4.2 16.2 6.2 18.2 10C16.2 13.8 13.2 15.8 10 15.8C6.8 15.8 3.8 13.8 1.8 10Z"/>
+            <circle cx="10" cy="10" r="2.6"/>
+          </g>
+          <text x="55" y="34" class="node-title">inspect_image</text>
+          <text x="55" y="50" class="node-cap">PNG / PDF / 2× crop</text>
+        </g>
+
+        <!-- Row 1 Right: run_shell (faces Task Container!) -->
+        <g transform="translate(776, 452)">
+          <rect width="204" height="76" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#fef3c7"/>
+          <!-- Terminal >_ icon -->
+          <g transform="translate(19, 28)" stroke="#b45309" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="16" height="14" rx="2.5"/>
+            <path d="M6 7.5L9.2 10L6 12.5"/>
+            <path d="M11 12.5H14.5"/>
+          </g>
+          <text x="55" y="34" class="node-title">run_shell</text>
+          <text x="55" y="50" class="node-cap">≤24 KB head+tail</text>
+        </g>
+
+        <!-- Row 2 Left: load_skill -->
+        <g transform="translate(542, 544)">
+          <rect width="204" height="76" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#fef3c7"/>
+          <!-- Book / Playbook icon -->
+          <g transform="translate(19, 28)" stroke="#b45309" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 3.5A2 2 0 0 1 6 1.5H16.5V16.5H6A2 2 0 0 0 4 18.5Z"/>
+            <path d="M4 18.5V3.5"/>
+            <path d="M8 6.5H13.5M8 9.8H12"/>
+          </g>
+          <text x="55" y="34" class="node-title">load_skill</text>
+          <text x="55" y="50" class="node-cap">6 L3 .md playbooks</text>
+        </g>
+
+        <!-- Row 2 Right: gui_action (faces 2 GUI Desktops!) -->
+        <g transform="translate(776, 544)">
+          <rect width="204" height="76" rx="8" fill="#ffffff" stroke="#fcd34d" stroke-width="1.2"/>
+          <rect x="12" y="21" width="34" height="34" rx="7" fill="#fef3c7"/>
+          <!-- Desktop / Cursor icon -->
+          <g transform="translate(19, 28)" stroke="#b45309" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="16" height="11" rx="2"/>
+            <path d="M7 17H13M10 14V17"/>
+            <path d="M8.5 7L12.8 9.6L10.6 10.3L9.8 12.4Z" fill="#b45309" stroke="none"/>
+          </g>
+          <text x="55" y="34" class="node-title">gui_action</text>
+          <text x="55" y="50" class="node-cap">0..1000 · HTTP + X11</text>
+        </g>
+
+        <!-- Row 3 Centered: finish_task -->
+        <g transform="translate(652, 636)">
+          <rect width="218" height="76" rx="8" fill="#ffffff" stroke="#f59e0b" stroke-width="1.4"/>
+          <rect x="14" y="21" width="34" height="34" rx="7" fill="#fef3c7"/>
+          <!-- Shield Check Gate icon -->
+          <g transform="translate(21, 28)" stroke="#b45309" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 2L16.5 4.8V9.5C16.5 13.5 13.8 16.5 10 18C6.2 16.5 3.5 13.5 3.5 9.5V4.8Z"/>
+            <path d="M7.2 10L9.2 12L13 8"/>
+          </g>
+          <text x="58" y="34" class="node-title">finish_task</text>
+          <text x="58" y="50" class="node-cap">OutputVerifier gate</text>
+        </g>
+
+        <!-- ── OUTER BOUNDARY 2: VNPT LLM GATEWAY NODES ───────────────── -->
+        <!-- v-swift -->
+        <g transform="translate(1144, 138)">
+          <rect width="406" height="70" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+          <rect x="13" y="18" width="34" height="34" rx="7" fill="#dbeafe"/>
+          <!-- Spark / Bolt icon -->
+          <g transform="translate(20, 25)" fill="#2563eb">
+            <path d="M11.2 1.5L4 11H9.4L8.5 18.5L16 8.5H10.5Z"/>
+          </g>
+          <text x="58" y="32" class="node-title">v-swift</text>
+          <text x="58" y="48" class="node-cap">64K · Workhorse · 4096 tok</text>
+          <rect x="314" y="25" width="76" height="20" rx="5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+          <text x="352" y="38.5" text-anchor="middle" class="tier-tag" fill="#1d4ed8">WORKHORSE</text>
+        </g>
+
+        <!-- VProPacer -->
+        <g transform="translate(1144, 224)">
+          <rect width="172" height="70" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+          <rect x="11" y="18" width="32" height="32" rx="7" fill="#dbeafe"/>
+          <!-- Clock pacer icon -->
+          <g transform="translate(17, 24)" stroke="#2563eb" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="10" cy="10" r="7.5"/>
+            <path d="M10 5.5V10L13 12"/>
+          </g>
+          <text x="51" y="32" class="node-title">VProPacer</text>
+          <text x="51" y="48" class="node-cap" style="font-size:10px;">1 concurrent · 3s gap</text>
+        </g>
+
+        <!-- v-pro -->
+        <g transform="translate(1354, 224)">
+          <rect width="196" height="70" rx="8" fill="#ffffff" stroke="#60a5fa" stroke-width="1.4"/>
+          <rect x="12" y="18" width="32" height="32" rx="7" fill="#dbeafe"/>
+          <!-- Brain / Sparkle icon -->
+          <g transform="translate(18, 24)" stroke="#1d4ed8" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 2.2L11.9 7.6L17.3 9.5L11.9 11.4L10 16.8L8.1 11.4L2.7 9.5L8.1 7.6Z" fill="#bfdbfe"/>
+          </g>
+          <text x="52" y="32" class="node-title">v-pro</text>
+          <text x="52" y="48" class="node-cap" style="font-size:10px;">64K · low GUI / med Plan</text>
+        </g>
+
+        <!-- v-flash -->
+        <g transform="translate(1144, 310)">
+          <rect width="406" height="70" rx="8" fill="#ffffff" stroke="#93c5fd" stroke-width="1.2"/>
+          <rect x="13" y="18" width="34" height="34" rx="7" fill="#dbeafe"/>
+          <!-- Fast Summary / Spark icon -->
+          <g transform="translate(20, 25)" stroke="#2563eb" stroke-width="1.65" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 5.5H17M3 10H13.5M3 14.5H10"/>
+            <path d="M15.5 11.5L16.4 13.7L18.5 14.5L16.4 15.3L15.5 17.5L14.6 15.3L12.5 14.5L14.6 13.7Z" fill="#2563eb" stroke="none"/>
+          </g>
+          <text x="58" y="32" class="node-title">v-flash</text>
+          <text x="58" y="48" class="node-cap">128K · Context Summary</text>
+          <rect x="314" y="25" width="76" height="20" rx="5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+          <text x="352" y="38.5" text-anchor="middle" class="tier-tag" fill="#1d4ed8">COMPACT</text>
+        </g>
+
+        <!-- Bottom pill inside VNPT LLM Gateway -->
+        <g transform="translate(1208, 396)">
+          <rect width="278" height="26" rx="13" fill="#ffffff" stroke="#93c5fd" stroke-width="1"/>
+          <text x="139" y="16.5" text-anchor="middle" class="node-cap-mono" style="fill:#1e40af;">Retry filter · INFRA_ERRORS bubble</text>
+        </g>
+
+        <!-- ── OUTER BOUNDARY 3: TASK CONTAINER NODES ─────────────────── -->
+        <!-- Row 1 Left: Turn 0 Bootstrap -->
+        <g transform="translate(1144, 516)">
+          <rect width="194" height="94" rx="8" fill="#ffffff" stroke="#fdba74" stroke-width="1.2"/>
+          <rect x="14" y="14" width="32" height="32" rx="7" fill="#ffedd5"/>
+          <!-- Rocket / Bootstrap icon -->
+          <g transform="translate(20, 20)" stroke="#c2410c" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 2.5C13 4.5 14.5 8 14.5 12L10 14.5L5.5 12C5.5 8 7 4.5 10 2.5Z"/>
+            <path d="M8 14.5L7 17.5M12 14.5L13 17.5"/>
+            <circle cx="10" cy="8.5" r="1.5" fill="#c2410c" stroke="none"/>
+          </g>
+          <text x="55" y="35" class="node-title-sm">Turn 0 Bootstrap</text>
+          <line x1="14" y1="57" x2="180" y2="57" stroke="#fed7aa" stroke-width="1"/>
+          <text x="14" y="75" class="node-cap-mono">0 LLM tok · 20s cap</text>
+        </g>
+
+        <!-- Row 1 Right: Internal Services -->
+        <g transform="translate(1356, 516)">
+          <rect width="194" height="94" rx="8" fill="#ffffff" stroke="#fdba74" stroke-width="1.2"/>
+          <rect x="14" y="14" width="32" height="32" rx="7" fill="#ffedd5"/>
+          <!-- Globe / Services icon -->
+          <g transform="translate(20, 20)" stroke="#c2410c" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="10" cy="10" r="7.5"/>
+            <ellipse cx="10" cy="10" rx="3.3" ry="7.5"/>
+            <path d="M2.8 10H17.2"/>
+          </g>
+          <text x="55" y="35" class="node-title-sm">Internal Services</text>
+          <line x1="14" y1="57" x2="180" y2="57" stroke="#fed7aa" stroke-width="1"/>
+          <text x="14" y="75" class="node-cap-mono">shop · mail · erp.local</text>
+        </g>
+
+        <!-- Row 2 Left: /app/files & /app/output -->
+        <g transform="translate(1144, 640)">
+          <rect width="194" height="94" rx="8" fill="#ffffff" stroke="#fdba74" stroke-width="1.2"/>
+          <rect x="14" y="14" width="32" height="32" rx="7" fill="#ffedd5"/>
+          <!-- Folder / Data files icon -->
+          <g transform="translate(20, 20)" stroke="#c2410c" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4H8L10 6H16A1.5 1.5 0 0 1 17.5 7.5V15A1.5 1.5 0 0 1 16 16.5H4A1.5 1.5 0 0 1 2.5 15Z"/>
+            <path d="M7 11H13"/>
+          </g>
+          <text x="55" y="29" class="node-title-sm">/app/files &amp;</text>
+          <text x="55" y="44" class="node-title-sm">/app/output</text>
+          <line x1="14" y1="57" x2="180" y2="57" stroke="#fed7aa" stroke-width="1"/>
+          <text x="14" y="75" class="node-cap-mono">JSON / CSV / XLSX</text>
+        </g>
+
+        <!-- Row 2 Right: 2 GUI Desktops -->
+        <g transform="translate(1356, 640)">
+          <rect width="194" height="94" rx="8" fill="#ffffff" stroke="#fdba74" stroke-width="1.2"/>
+          <rect x="14" y="14" width="32" height="32" rx="7" fill="#ffedd5"/>
+          <!-- Dual Desktop monitor icon -->
+          <g transform="translate(20, 20)" stroke="#c2410c" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="1.5" y="3" width="12.5" height="9" rx="1.5"/>
+            <path d="M5 15H10.5M7.8 12V15"/>
+            <rect x="10" y="6.5" width="8.5" height="6.5" rx="1.2" fill="#fff7ed"/>
+          </g>
+          <text x="55" y="35" class="node-title-sm">2 GUI Desktops</text>
+          <line x1="14" y1="57" x2="180" y2="57" stroke="#fed7aa" stroke-width="1"/>
+          <text x="12" y="75" class="node-cap-mono" style="font-size:8.6px;">HTTP 1280×720 · X11 1280×800</text>
+        </g>
+
+        <!-- ── BOTTOM STRIP: OFFLINE EVAL & SUBMISSION ─────────────────── -->
+        <!-- compare_runs.py -->
+        <g transform="translate(320, 838)">
+          <rect width="280" height="70" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+          <rect x="14" y="18" width="34" height="34" rx="7" fill="#f1f5f9"/>
+          <!-- Delta Bar Chart icon -->
+          <g transform="translate(21, 25)" stroke="#334155" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.5 17H17.5"/>
+            <rect x="4" y="9" width="3.5" height="8" rx="0.6"/>
+            <rect x="9" y="4" width="3.5" height="13" rx="0.6" fill="#cbd5e1"/>
+            <path d="M14.5 7L16.2 5L17.9 7"/>
+          </g>
+          <text x="60" y="32" class="node-title">compare_runs.py</text>
+          <text x="60" y="48" class="node-cap">d1–d6 delta · REG+/−</text>
+        </g>
+
+        <!-- pre_pack_audit.py -->
+        <g transform="translate(756, 838)">
+          <rect width="280" height="70" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+          <rect x="14" y="18" width="34" height="34" rx="7" fill="#f1f5f9"/>
+          <!-- Lock / Audit icon -->
+          <g transform="translate(21, 25)" stroke="#334155" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3.5" y="9" width="13" height="8.5" rx="2"/>
+            <path d="M6.5 9V6.5A3.5 3.5 0 0 1 13.5 6.5V9"/>
+            <circle cx="10" cy="13.2" r="1.2" fill="#334155" stroke="none"/>
+          </g>
+          <text x="60" y="32" class="node-title">pre_pack_audit.py</text>
+          <text x="60" y="48" class="node-cap">ATIF · 0 leak · &lt;200 MB</text>
+        </g>
+
+        <!-- track2 submit pack -->
+        <g transform="translate(1192, 838)">
+          <rect width="280" height="70" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+          <rect x="14" y="18" width="34" height="34" rx="7" fill="#f1f5f9"/>
+          <!-- Zip Archive Box icon -->
+          <g transform="translate(21, 25)" stroke="#334155" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6.5L10 2.5L17 6.5V13.5L10 17.5L3 13.5Z"/>
+            <path d="M3 6.5L10 10.5L17 6.5M10 10.5V17.5"/>
+          </g>
+          <text x="60" y="32" class="node-title">track2 submit pack</text>
+          <text x="60" y="48" class="node-cap">batch_&lt;id&gt;.zip · 5/day</text>
+        </g>
+      </g>
+
+      <!-- ================================================================
+           LAYER 4: FLOW BADGES ON CRISP WHITE <rect> MASKS
+           ================================================================ -->
+      <g id="layer-labels">
+        <!-- run -->
+        <rect x="184" y="246" width="34" height="16" rx="4" fill="#fafafa" stroke="#e2e8f0" stroke-width="0.8"/>
+        <text x="201" y="257" text-anchor="middle" class="flow-txt" fill="#475569">run</text>
+
+        <!-- load -->
+        <rect x="186" y="322" width="36" height="15" rx="4" fill="#fafafa" stroke="#e2e8f0" stroke-width="0.8"/>
+        <text x="204" y="332.5" text-anchor="middle" class="flow-txt" fill="#475569">load</text>
+
+        <!-- L1 route -->
+        <rect x="716" y="179" width="60" height="16" rx="4" fill="#ffffff" stroke="#f5cfc2" stroke-width="0.9"/>
+        <text x="746" y="190" text-anchor="middle" class="flow-txt" fill="#bf4520">L1 route</text>
+
+        <!-- L2 compact -->
+        <rect x="711" y="311" width="70" height="16" rx="4" fill="#ffffff" stroke="#ddd6fe" stroke-width="0.9"/>
+        <text x="746" y="322" text-anchor="middle" class="flow-txt" fill="#6d28d9">L2 compact</text>
+
+        <!-- L4 write ATIF -->
+        <rect x="468" y="390" width="84" height="16" rx="4" fill="#ffffff" stroke="#a7f3d0" stroke-width="0.9"/>
+        <text x="510" y="401" text-anchor="middle" class="flow-txt" fill="#047857">L4 write ATIF</text>
+
+        <!-- L3 tool call -->
+        <rect x="680" y="390" width="78" height="16" rx="4" fill="#ffffff" stroke="#fde68a" stroke-width="0.9"/>
+        <text x="719" y="401" text-anchor="middle" class="flow-txt" fill="#b45309">L3 tool call</text>
+
+        <!-- T0 bootstrap -->
+        <rect x="1080" y="450" width="82" height="16" rx="4" fill="#ffffff" stroke="#fed7aa" stroke-width="0.9"/>
+        <text x="1121" y="461" text-anchor="middle" class="flow-txt" fill="#c2410c">T0 bootstrap</text>
+
+        <!-- primary (v-swift) -->
+        <rect x="1038" y="165" width="58" height="16" rx="4" fill="#ffffff" stroke="#bfdbfe" stroke-width="0.9"/>
+        <text x="1067" y="176" text-anchor="middle" class="flow-txt" fill="#1d4ed8">primary</text>
+
+        <!-- paced (VProPacer) -->
+        <rect x="1062" y="251" width="46" height="16" rx="4" fill="#ffffff" stroke="#bfdbfe" stroke-width="0.9"/>
+        <text x="1085" y="262" text-anchor="middle" class="flow-txt" fill="#1d4ed8">paced</text>
+
+        <!-- C1 summary -->
+        <rect x="1043" y="337" width="68" height="16" rx="4" fill="#ffffff" stroke="#bfdbfe" stroke-width="0.9"/>
+        <text x="1077" y="348" text-anchor="middle" class="flow-txt" fill="#1d4ed8">C1 summary</text>
+
+        <!-- G1 shell/exec -->
+        <rect x="1028" y="482" width="82" height="16" rx="4" fill="#ffffff" stroke="#fde68a" stroke-width="0.9"/>
+        <text x="1069" y="493" text-anchor="middle" class="flow-txt" fill="#b45309">G1 shell/exec</text>
+
+        <!-- G2 screenshot -->
+        <rect x="1196" y="617" width="88" height="16" rx="4" fill="#ffffff" stroke="#fed7aa" stroke-width="0.9"/>
+        <text x="1240" y="628" text-anchor="middle" class="flow-txt" fill="#c2410c">G2 screenshot</text>
+
+        <!-- E1 compare -->
+        <rect x="331" y="786" width="78" height="16" rx="4" fill="#ffffff" stroke="#a7f3d0" stroke-width="0.9"/>
+        <text x="370" y="797" text-anchor="middle" class="flow-txt" fill="#047857">E1 compare</text>
+
+        <!-- output gate -->
+        <rect x="794" y="786" width="72" height="16" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+        <text x="830" y="797" text-anchor="middle" class="flow-txt" fill="#475569">output gate</text>
+
+        <!-- E2 audit -->
+        <rect x="644" y="865" width="68" height="16" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+        <text x="678" y="876" text-anchor="middle" class="flow-txt" fill="#334155">E2 audit</text>
+
+        <!-- E3 pack zip -->
+        <rect x="1072" y="865" width="82" height="16" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="0.9"/>
+        <text x="1113" y="876" text-anchor="middle" class="flow-txt" fill="#334155">E3 pack zip</text>
+      </g>
+    </svg>
   </div>
+
+  <!-- Compact bottom legend strip OUTSIDE the diagram SVG -->
+  <footer class="legend-bar" aria-label="Architecture diagram legend">
+    <div class="legend-group">
+      <span class="legend-item">
+        <svg class="line-sample" viewBox="0 0 26 10"><line x1="1" y1="5" x2="21" y2="5" stroke="#334155" stroke-width="1.8"/><polygon points="20,2 25,5 20,8" fill="#334155"/></svg>
+        Primary sync flow
+      </span>
+      <span class="legend-item">
+        <svg class="line-sample" viewBox="0 0 26 10"><line x1="1" y1="5" x2="21" y2="5" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3"/><polygon points="20,2 25,5 20,8" fill="#64748b"/></svg>
+        Async / summary / bootstrap / audit
+      </span>
+      <span class="legend-item">
+        <svg class="line-sample" viewBox="0 0 26 10"><line x1="5" y1="5" x2="21" y2="5" stroke="#ea580c" stroke-width="1.6"/><polygon points="6,2 1,5 6,8" fill="#ea580c"/><polygon points="20,2 25,5 20,8" fill="#ea580c"/></svg>
+        Bidirectional I/O
+      </span>
+    </div>
+    <div class="legend-group">
+      <span class="legend-item"><span class="swatch swatch-coral"></span>Focal Loop</span>
+      <span class="legend-item"><span class="swatch swatch-violet"></span>Core Loop</span>
+      <span class="legend-item"><span class="swatch swatch-amber"></span>Tools &amp; Skills</span>
+      <span class="legend-item"><span class="swatch swatch-mint"></span>Observability</span>
+      <span class="legend-item"><span class="swatch swatch-blue"></span>LLM Gateway</span>
+      <span class="legend-item"><span class="swatch swatch-orange"></span>Task Container</span>
+      <span class="legend-item"><span class="swatch swatch-slate"></span>Offline Eval</span>
+    </div>
+    <span class="legend-note">Self-contained SVG · Offline-ready</span>
+  </footer>
 </body>
 </html>

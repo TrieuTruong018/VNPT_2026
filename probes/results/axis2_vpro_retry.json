@@ -1,0 +1,42 @@
+[
+  {
+    "mode": "effort_none",
+    "score": "3/3",
+    "finish": "stop",
+    "latency_s": 5.07,
+    "prompt": 2252,
+    "completion": 97,
+    "total": 2349,
+    "reasoning": 0
+  },
+  {
+    "mode": "effort_low",
+    "score": "3/3",
+    "finish": "stop",
+    "latency_s": 6.56,
+    "prompt": 2276,
+    "completion": 1330,
+    "total": 3606,
+    "reasoning": 1275
+  },
+  {
+    "mode": "effort_medium",
+    "score": "3/3",
+    "finish": "stop",
+    "latency_s": 7.02,
+    "prompt": 2250,
+    "completion": 1114,
+    "total": 3364,
+    "reasoning": 1047
+  },
+  {
+    "mode": "effort_xhigh",
+    "score": "3/3",
+    "finish": "stop",
+    "latency_s": 31.39,
+    "prompt": 2288,
+    "completion": 1833,
+    "total": 4121,
+    "reasoning": 1766
+  }
+]

@@ -1,1 +1,1 @@
-"""Member 5 package: offline evaluation, per-bucket metrics & error analysis."""
+"""Evaluation and run-comparison utilities for VNPT AI Track 2 (2026)."""

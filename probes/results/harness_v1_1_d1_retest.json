@@ -1,0 +1,29 @@
+{
+  "job_dir": "data\\kit\\jobs\\harness_v1_1_d1_retest",
+  "n_trials": 1,
+  "passed": 0,
+  "mean_reward": 0.25,
+  "total_tokens": 264305,
+  "avg_agent_duration_sec": 105.59,
+  "max_agent_duration_sec": 105.59,
+  "trials": [
+    {
+      "trial": "d1.tra-cuu-doanh-so.s0001__jWZkpPX",
+      "task_name": "d1.tra-cuu-doanh-so.s0001",
+      "reward": 0.25,
+      "agent_duration_sec": 105.59,
+      "total_duration_sec": 136.79,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 23,
+      "prompt_tokens": 251815,
+      "completion_tokens": 12490,
+      "total_tokens": 264305,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 0.25, \"p\": 0.5, \"f\": 0, \"g\": 1}"
+      ]
+    }
+  ]
+}

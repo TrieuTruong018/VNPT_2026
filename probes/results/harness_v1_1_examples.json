@@ -1,0 +1,119 @@
+{
+  "job_dir": "data\\kit\\jobs\\harness_v1_1_examples",
+  "n_trials": 6,
+  "passed": 4,
+  "mean_reward": 0.7292,
+  "total_tokens": 1734780,
+  "avg_agent_duration_sec": 126.15,
+  "max_agent_duration_sec": 201.39,
+  "trials": [
+    {
+      "trial": "d1.tra-cuu-doanh-so.s0001__JP4URFc",
+      "task_name": "d1.tra-cuu-doanh-so.s0001",
+      "reward": 0.375,
+      "agent_duration_sec": 175.34,
+      "total_duration_sec": 204.74,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 32,
+      "prompt_tokens": 402062,
+      "completion_tokens": 16754,
+      "total_tokens": 418816,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 0.375, \"p\": 0.75, \"f\": 0, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d2.tra-nhieu-ma.s0004__HF3dXKS",
+      "task_name": "d2.tra-nhieu-ma.s0004",
+      "reward": 1.0,
+      "agent_duration_sec": 60.78,
+      "total_duration_sec": 86.64,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 14,
+      "prompt_tokens": 90403,
+      "completion_tokens": 8236,
+      "total_tokens": 98639,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d3.chuyen-du-lieu-cu.s0004__3d4pJny",
+      "task_name": "d3.chuyen-du-lieu-cu.s0004",
+      "reward": 1.0,
+      "agent_duration_sec": 201.39,
+      "total_duration_sec": 231.92,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 35,
+      "prompt_tokens": 469458,
+      "completion_tokens": 28218,
+      "total_tokens": 497676,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d4.tong-tien-hoa-don.s0008__njhM6Tw",
+      "task_name": "d4.tong-tien-hoa-don.s0008",
+      "reward": 1.0,
+      "agent_duration_sec": 22.7,
+      "total_duration_sec": 50.36,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 10,
+      "prompt_tokens": 29406,
+      "completion_tokens": 1441,
+      "total_tokens": 30847,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    },
+    {
+      "trial": "d5.xep-lich-phong-van.s0001__9wRYutB",
+      "task_name": "d5.xep-lich-phong-van.s0001",
+      "reward": 0.0,
+      "agent_duration_sec": 200.79,
+      "total_duration_sec": 230.07,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 34,
+      "prompt_tokens": 511956,
+      "completion_tokens": 24996,
+      "total_tokens": 536952,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 0.0, \"p\": 0.5714, \"f\": 0, \"g\": 0}"
+      ]
+    },
+    {
+      "trial": "d6.huy-doi-don.s0002__WWZcnqN",
+      "task_name": "d6.huy-doi-don.s0002",
+      "reward": 1.0,
+      "agent_duration_sec": 95.92,
+      "total_duration_sec": 124.26,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 21,
+      "prompt_tokens": 142992,
+      "completion_tokens": 8858,
+      "total_tokens": 151850,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "reward.json {\"reward\": 1.0, \"p\": 1.0, \"f\": 1, \"g\": 1}"
+      ]
+    }
+  ]
+}

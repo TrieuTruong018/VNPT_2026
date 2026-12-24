@@ -1,0 +1,30 @@
+{
+  "job_dir": "data\\kit\\jobs\\draft_v1_d5_retest",
+  "n_trials": 1,
+  "passed": 0,
+  "mean_reward": 0.0,
+  "total_tokens": 428711,
+  "avg_agent_duration_sec": 150.99,
+  "max_agent_duration_sec": 150.99,
+  "trials": [
+    {
+      "trial": "d5.xep-lich-phong-van.s0001__4AZhkVf",
+      "task_name": "d5.xep-lich-phong-van.s0001",
+      "reward": 0.0,
+      "agent_duration_sec": 150.99,
+      "total_duration_sec": 185.52,
+      "exception_type": null,
+      "exception_message": "",
+      "has_trajectory": true,
+      "n_steps": 38,
+      "prompt_tokens": 412385,
+      "completion_tokens": 16326,
+      "total_tokens": 428711,
+      "model_name": "vnptai-hackathon-2026/v-swift",
+      "verifier_summary": [
+        "check lich:UV-02               0.50  w=1.0 bắt buộc  sai: ['gio']",
+        "reward.json {\"reward\": 0.0, \"p\": 0.5, \"f\": 0, \"g\": 0}"
+      ]
+    }
+  ]
+}

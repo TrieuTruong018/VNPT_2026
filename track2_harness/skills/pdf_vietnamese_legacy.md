@@ -1,4 +1,4 @@
-# Skill: `pdf_vietnamese_legacy` — Đọc PDF & Chuyển Bảng Mã Việt Cũ (TCVN3/VNI/VISCII/CP1258)
+# Skill: `pdf_vietnamese_legacy` — Đọc PDF & Chuyển Bảng Mã Việt Cũ (TCVN3/CP1258/Hex)
 
 Thực tế có nhiều PDF chứa ảnh nhúng/scan: ưu tiên `pdftotext` trước, nếu rỗng hoặc thiếu nội dung ảnh thì chuyển ngay sang `inspect_image(path=..., page=P)`.
 
@@ -9,7 +9,7 @@ wc -c /tmp/policy.txt  # Nếu < 50 byte => PDF scan ảnh -> gọi inspect_imag
 ```
 
 ```python
-# 2) Chuyển mã CP1258 / TCVN3 / VISCII / VNI về UTF-8 NFC (hỗ trợ nạp bảng hex từ đề)
+# 2) Chuyển mã TCVN3 / CP1258 / UTF-8 (+ hex_table nếu đề cấp bảng VNI/VISCII) về UTF-8 NFC
 import unicodedata
 
 TCVN3_SRC = "µ¸¶·¹¨»¾¼½Æ©ÇÊÈÉË®ÌÐÎÏÑªÒÕÓÔÖ×ÝØÜÞßãáâä«åèæçé¬êíëìîïóñòô\xadõøö÷ùúýûüþ¡¢£¤¥¦§"

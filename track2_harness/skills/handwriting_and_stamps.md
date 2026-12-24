@@ -16,10 +16,11 @@ def reconcile_invoice_total(items: list[tuple[int, int]], vat_rate: float = 0.0)
     return round(subtotal * (1.0 + vat_rate))
 ```
 
-Quy tắc nghiệp vụ kế toán (bắt buộc kiểm tra):
-1. **Số tiền bằng số vs bằng chữ:** Khi số tiền ghi bằng số lệch với số tiền viết bằng chữ, đọc kỹ quy chế đề — mặc định **ưu tiên số tiền viết bằng chữ** (hoặc từ chối chứng từ nếu quy chế yêu cầu).
-2. **Con dấu đỏ & chữ ký theo vai trò:**
-   - Dùng `enhance="red_stamp"` trên vùng ký/đóng dấu để tách rõ mực đỏ với chữ ký mực xanh.
-   - Liệt kê rõ từng vai trò (*Người lập*, *Kế toán trưởng*, *Giám đốc*): đã ký hay còn trống, có đóng dấu đỏ hay không.
+Quy tắc kiểm chứng chứng từ (bắt buộc kiểm tra):
+1. **Số tiền bằng số vs bằng chữ không khớp:**
+   - Đối chiếu quy chế và hướng dẫn cụ thể của đề bài trước tiên; áp dụng thứ tự ưu tiên nếu quy chế có ghi rõ.
+   - Nếu không có căn cứ xác định, ghi nhận sai lệch thay vì tự ý đoán giá trị để duyệt/thanh toán.
+2. **Ghi nhận đủ 3 trạng thái chữ ký & con dấu đỏ theo từng vai trò** (*Người lập*, *Kế toán trưởng*, *Giám đốc*):
+   - **Có và đọc được** · **Không có (trống)** · **Có nhưng mờ/chưa xác định được** *(không đánh đồng "mờ" với "không có" — dùng `crop_box` + `enhance="red_stamp"` để kiểm lại)*.
 3. **Kiểm tra chéo số học bằng Python:** Luôn tính lại `reconcile_invoice_total` (không cộng nhẩm) và lưu bảng tổng hợp vào `/tmp/invoices.json`.
-4. Với chữ viết tay khó nhìn (`1` vs `7`, `3` vs `8`, `0` vs `6`), dùng `crop_box` + `enhance="auto"` để xác nhận trước khi chốt số.
+4. Với chữ viết tay dễ nhầm (`1`/`7`, `3`/`8`, `0`/`6`), dùng `crop_box` + `enhance="auto"` để xác nhận trước khi chốt số.

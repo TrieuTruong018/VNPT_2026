@@ -9,28 +9,29 @@ wc -c /tmp/policy.txt  # Nếu < 50 byte => PDF scan ảnh -> gọi inspect_imag
 ```
 
 ```python
-# 2) Chuyển mã CP1258 / TCVN3 / VISCII / VNI về UTF-8 NFC (hỗ trợ nạp bảng hex từ đề)
+# 2) Chuyển mã UTF-8 / TCVN3 / CP1258 / hex_table về UTF-8 NFC (KHÔNG để cp1258 nuốt TCVN3!)
 import unicodedata
 
 TCVN3_SRC = "µ¸¶·¹¨»¾¼½Æ©ÇÊÈÉË®ÌÐÎÏÑªÒÕÓÔÖ×ÝØÜÞßãáâä«åèæçé¬êíëìîïóñòô­õøö÷ùúýûüþ¡¢£¤¥¦§"
 TCVN3_DST = "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵĂÂÊÔƠƯĐ"
 TCVN3_MAP = str.maketrans(dict(zip(TCVN3_SRC, TCVN3_DST)))
 
-def decode_legacy(raw: bytes, hex_table: dict[int, str] | None = None) -> str:
+def decode_legacy(raw: bytes, encoding: str = "tcvn3", hex_table: dict[int, str] | None = None) -> str:
     if hex_table:  # Ưu tiên bảng ánh xạ hex nếu đề bài cung cấp trực tiếp
         return unicodedata.normalize("NFC", "".join(hex_table.get(b, chr(b)) for b in raw))
-    for enc in ("utf-8-sig", "cp1258"):
+    if encoding in ("auto", "utf-8"):
         try:
-            txt = raw.decode(enc)
-            if "\ufffd" not in txt:
-                return unicodedata.normalize("NFC", txt)
+            return unicodedata.normalize("NFC", raw.decode("utf-8-sig"))
         except UnicodeDecodeError:
-            pass
+            if encoding == "utf-8":
+                raise
+    if encoding == "cp1258":  # Chọn tường minh vì cp1258 decode được gần mọi byte 1-byte
+        return unicodedata.normalize("NFC", raw.decode("cp1258"))
     return unicodedata.normalize("NFC", raw.decode("latin-1").translate(TCVN3_MAP))
 ```
 
 Lưu ý an toàn:
-1. Nhận diện nhanh: VNI-Windows có dấu số sau nguyên âm (`aù`, `oâ`, `ñ`); TCVN3 có ký tự lạ (`TiÕng ViÖt`); nếu đề kèm bảng mã hex/VISCII hãy nạp vào `hex_table` để chuyển chính xác 100%.
-2. Luôn chuẩn hóa **Unicode NFC** (`unicodedata.normalize("NFC", text)`) và in thử 5 dòng đầu để kiểm tra dấu tiếng Việt.
-3. Không sửa file nguồn gốc; ghi kết quả UTF-8 sạch vào `/app/output/`.
+1. **Cảnh báo `cp1258`:** KHÔNG thử `cp1258` trước `TCVN3_MAP` vì `cp1258` giải mã được hầu hết byte `0x00..0xFF` mà không báo lỗi, làm `TCVN3_MAP` thành dead code. Luôn chọn rõ `encoding="tcvn3"` hoặc `"cp1258"` sau khi kiểm 5 dòng đầu!
+2. Nhận diện: VNI-Windows có dấu số sau nguyên âm (`aù`, `oâ`, `ñ`); TCVN3 có ký tự lạ (`TiÕng ViÖt`); nếu đề kèm bảng hex/VISCII thì nạp vào `hex_table`.
+3. Luôn chuẩn hóa **Unicode NFC** (`unicodedata.normalize("NFC", text)`), không sửa file gốc, ghi kết quả sạch vào `/app/output/`.
 4. Với PDF dài, dùng `grep -n -i` tìm điều khoản trong `/tmp/policy.txt` thay vì in toàn bộ ra stdout.

@@ -95,3 +95,27 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "policy.pdf" in prompt
     for name in EXPECTED_SKILLS:
         assert name in prompt
+
+
+def test_pdf_vietnamese_legacy_decode_tcvn3_cp1258_utf8_and_hex():
+    """Regression test for Issue #6: ensure TCVN3_MAP is reachable and not shadowed by cp1258."""
+    res = SkillStore().load_skill("pdf_vietnamese_legacy")
+    assert not res.is_error
+    py_blocks = [code for lang, code in _CODE_BLOCK_RE.findall(res.output) if lang.lower() in ("python", "py")]
+    assert py_blocks
+
+    ns: dict[str, object] = {}
+    exec(compile(py_blocks[0], "pdf_vietnamese_legacy.md", "exec"), ns)
+    decode_legacy = ns["decode_legacy"]
+    assert callable(decode_legacy)
+
+    # TCVN3 bytes for "Tiếng Việt" ("TiÕng ViÖt" in latin-1) MUST decode cleanly, not fall into cp1258
+    tcvn3_bytes = "TiÕng ViÖt".encode("latin-1")
+    assert decode_legacy(tcvn3_bytes, encoding="tcvn3") == "Tiếng Việt"
+    assert decode_legacy(tcvn3_bytes, encoding="auto") == "Tiếng Việt"
+
+    # Explicit CP1258 (uses combining tone marks) & UTF-8 & hex_table paths all normalize to NFC
+    cp1258_bytes = "Ti\u00ea\u0301ng Vi\u00ea\u0323t".encode("cp1258")
+    assert decode_legacy(cp1258_bytes, encoding="cp1258") == "Tiếng Việt"
+    assert decode_legacy("Tiếng Việt".encode("utf-8"), encoding="auto") == "Tiếng Việt"
+    assert decode_legacy(b"\x01\x02", hex_table={1: "Ă", 2: "Đ"}) == "ĂĐ"

@@ -1,6 +1,6 @@
 # Skill: `excel_libreoffice` — Đọc/Ghi `.xlsx` & Tính Lại Công Thức Bằng LibreOffice
 
-Verifier chấm bài Excel bằng cách mở lại file qua **LibreOffice**. Tránh ghi đè làm mất công thức, sheet khác hoặc định dạng; nếu container chưa cài `openpyxl`, đọc nhanh bằng `zipfile` + `xml.etree`.
+Verifier chấm Excel qua **LibreOffice**. Container offline (cấm `pip install`/`apt-get`): chỉ dùng `openpyxl` nếu có sẵn, không thì dùng stdlib (`zipfile` + `xml.etree`), tránh làm hỏng công thức/sheet.
 
 ```python
 # 1) Đọc nhanh bảng tính bằng Python stdlib (không cần openpyxl)
@@ -30,17 +30,17 @@ def read_xlsx_sheet1(path: str) -> list[list[str]]:
 ```
 
 ```bash
-# 2) Khi cần ghi .xlsx: ưu tiên openpyxl (giữ nguyên sheet/style), sau đó ép LibreOffice tính lại công thức
-python3 -c "import openpyxl" 2>/dev/null || python3 -m pip install -q openpyxl
+# 2) Ghi .xlsx offline: chỉ dùng openpyxl nếu có sẵn (`python3 -c "import openpyxl"`), không thì sửa XML bằng stdlib.
+# Ép LibreOffice tính lại công thức và kiểm lỗi:
 libreoffice --headless --convert-to xlsx --outdir /tmp /app/output/result.xlsx
-# Lưu ý: --convert-to csv chỉ xuất sheet 1; nhiều sheet hãy dùng openpyxl(data_only=True) trên /tmp/result.xlsx
+# --convert-to csv chỉ xuất sheet 1; nhiều sheet đọc /tmp/result.xlsx bằng openpyxl hoặc zipfile+xml.etree
 libreoffice --headless --convert-to csv --outdir /tmp /tmp/result.xlsx
 grep -E "#(REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)" /tmp/result.csv || echo "NO_FORMULA_ERRORS"
-# Nếu cần lưu cached value đã tính, kiểm tra sạch rồi mới cp /tmp/result.xlsx /app/output/result.xlsx
+# Sạch lỗi rồi mới cp /tmp/result.xlsx /app/output/result.xlsx
 ```
 
-Lưu ý an toàn:
-1. Chỉ sửa **đúng ô và đúng sheet** đề bài yêu cầu; không xóa hàng/cột tiêu đề hay đổi tên sheet.
-2. Lưu công thức Excel chuẩn (dùng dấu `,` ngăn đối số, dấu `.` thập phân: `=SUM(B2:B10)`).
-3. Nếu phải giữ giá trị đã tính (*cached value*), luôn chạy `libreoffice --headless` kiểm tra không có `#REF!/#VALUE!`.
-4. Kiểm tra kỹ đường dẫn file kết quả trong `/app/output/` trước khi gọi `finish_task`.
+Lưu ý:
+1. Chỉ sửa **đúng ô, đúng sheet**; không xóa tiêu đề hay đổi tên sheet.
+2. Công thức chuẩn (dấu `,` ngăn đối số, `.` thập phân: `=SUM(B2:B10)`).
+3. Cần *cached value* thì luôn chạy `libreoffice --headless` kiểm sạch `#REF!/#VALUE!`.
+4. Kiểm đường dẫn `/app/output/` trước khi gọi `finish_task`.

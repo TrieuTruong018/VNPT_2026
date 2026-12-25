@@ -1,7 +1,7 @@
 # Skill: `gui_navigation` — Thao Tác Màn Hình GUI (`gui_action`, Thang `0..1000`)
 
 Tool `gui_action` hỗ trợ cả **HTTP Desktop (`1280×720`)** và **X11 (`1280×800`)**. **LUÔN** dùng tọa độ chuẩn hóa `x_norm`, `y_norm` trong khoảng **`0..1000`** (KHÔNG dùng pixel thô).
-Khi có tool `gui_action`, **LUÔN** gọi `gui_action` trực tiếp — tuyệt đối KHÔNG tự gọi `curl http://gui.local:8000` qua `run_shell`.
+Quy định Vòng 2: mọi task GUI **BẮT BUỘC** thao tác qua màn hình bằng `gui_action` (chụp màn hình + chuột/bàn phím); tuyệt đối **KHÔNG** bypass qua `curl http://gui.local:8000`, HTTP API, `run_shell`, hay sửa DB/file trực tiếp (vi phạm bị gỡ khỏi bảng kết quả).
 
 ```json
 // Chuỗi thao tác chuẩn với gui_action (thang 0..1000):

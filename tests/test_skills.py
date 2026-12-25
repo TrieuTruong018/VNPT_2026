@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import io
 import pathlib
 import re
 import zipfile
@@ -24,6 +25,7 @@ EXPECTED_SKILLS = [
 
 _CODE_BLOCK_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
 _WINDOWS_PATH_RE = re.compile(r"[A-Za-z]:\\")
+_FORBIDDEN_INSTALL_RE = re.compile(r"\b(?:pip3?\s+install|apt-get)\b", re.IGNORECASE)
 
 
 def _extract_python_blocks(markdown: str) -> list[str]:
@@ -71,6 +73,9 @@ def test_each_l3_skill_meets_skillsbench_and_syntax_rules(skill_name: str, requi
     blocks = _CODE_BLOCK_RE.findall(text)
     assert len(blocks) >= 1, f"{skill_name} must contain at least one code block"
     for lang, code in blocks:
+        assert not _FORBIDDEN_INSTALL_RE.search(code), (
+            f"{skill_name} contains forbidden pip install / apt-get inside a fenced code block"
+        )
         if lang.lower() in ("python", "py"):
             ast.parse(code, filename=f"{skill_name}.md")
 
@@ -114,11 +119,52 @@ def test_pdf_vietnamese_legacy_runtime_decoders():
         decode_legacy(b"abc", encoding="unknown")
 
 
-# 4. Excel inlineStr + GUI + Policy runtime & content regression tests
+# 4. Web Cookie ERP runtime regression tests (PageParser + crawl_unique)
+def test_web_cookie_erp_runtime_parser_and_crawl_unique():
+    res = SkillStore().load_skill("web_cookie_erp")
+    assert not res.is_error
+    assert "PageParser" in res.output and "crawl_unique" in res.output
+    assert "seen_ids" in res.output
+
+    py_blocks = _extract_python_blocks(res.output)
+    assert py_blocks
+    ns: dict[str, object] = {"open": lambda *a, **kw: io.StringIO("session=mock_cookie")}
+    exec(compile(py_blocks[0], "web_cookie_erp.md", "exec"), ns)
+    PageParser = ns["PageParser"]
+    crawl_unique = ns["crawl_unique"]
+    assert callable(PageParser) and callable(crawl_unique)
+
+    sample_html = (
+        '<html><body>'
+        '<a href="/orders?page=2">Next</a>'
+        '<form method="post" action="/orders/approve"></form>'
+        '<table>'
+        '<tr><th>ID</th><th>Total</th></tr>'
+        '<tr><td>ORD-01</td><td>100</td></tr>'
+        '<tr><td>ORD-02</td><td>200</td></tr>'
+        '</table></body></html>'
+    )
+    parser = PageParser()
+    parser.feed(sample_html)
+    assert parser.links == ["/orders?page=2"]
+    assert parser.forms == [("POST", "/orders/approve")]
+    assert parser.rows == [["ID", "Total"], ["ORD-01", "100"], ["ORD-02", "200"]]
+
+    pages = {
+        "/orders?page=1": "<table><tr><td>ORD-01</td><td>100</td></tr><tr><td>ORD-02</td><td>200</td></tr></table>",
+        "/orders?page=2": "<table><tr><td>ORD-02</td><td>200</td></tr><tr><td>ORD-03</td><td>300</td></tr></table>",
+        "/orders?page=3": "<table><tr><td>ORD-01</td><td>100</td></tr></table>",
+    }
+    ns["get_html"] = lambda path: pages.get(path, "")
+    rows = crawl_unique("/orders?page={page}", key_col=0, max_pages=10)
+    assert rows == [["ORD-01", "100"], ["ORD-02", "200"], ["ORD-03", "300"]]
+
+
+# 5. Excel inlineStr + GUI + Policy runtime & content regression tests
 def test_excel_libreoffice_reads_inline_shared_and_numeric_cells(tmp_path: pathlib.Path):
     res = SkillStore().load_skill("excel_libreoffice")
     assert not res.is_error
-    assert "python3 -m pip install" in res.output
+    assert "python3 -m pip install" not in res.output
     assert "NAME\\?|N/A|NUM!|NULL!" in res.output
 
     py_blocks = _extract_python_blocks(res.output)
@@ -158,6 +204,8 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     assert "WARN: screen returned to state" in gui_text
     assert "WARN: oscillation loop" in gui_text
     assert "curl http://gui.local:8000" in gui_text
+    assert "BẮT BUỘC" in gui_text and "bypass" in gui_text
+    assert "gỡ khỏi bảng kết quả" in gui_text
 
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
     py_blocks = _extract_python_blocks(policy_text)
@@ -186,6 +234,12 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "0..1000" in BASE_SYSTEM_PROMPT
     assert "load_skill" in BASE_SYSTEM_PROMPT
     assert "finish_task" in BASE_SYSTEM_PROMPT
+    # Round 2 offline guardrail: explicitly forbid pip install & apt-get
+    assert "pip install" in BASE_SYSTEM_PROMPT and "apt-get" in BASE_SYSTEM_PROMPT
+    assert "TUYỆT ĐỐI KHÔNG" in BASE_SYSTEM_PROMPT
+    # Round 2 GUI-only guardrail: mandatory gui_action, forbid curl/HTTP API/run_shell/DB bypass
+    assert "BẮT BUỘC" in BASE_SYSTEM_PROMPT and "bypass" in BASE_SYSTEM_PROMPT
+    assert "gỡ khỏi bảng kết quả" in BASE_SYSTEM_PROMPT
     assert "policy.pdf" in prompt
     for name in EXPECTED_SKILLS:
         assert name in prompt

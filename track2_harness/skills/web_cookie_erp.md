@@ -4,19 +4,20 @@ Container offline (không `requests`/`bs4`): dùng stdlib, cấm `pip install`/`
 
 ```python
 from html.parser import HTMLParser
-import urllib.parse, urllib.request
+from urllib import parse, request
 
-COOKIE = open("/app/.session", encoding="utf-8").read().strip()
+CK = open("/app/.session", encoding="utf-8").read().strip()
 BASE = "http://shop.local:8080"  # đổi mail.local / erp.local
 
 def get_html(path):
-    with urllib.request.urlopen(urllib.request.Request(BASE + path, headers={"Cookie": COOKIE}), timeout=15) as r:
+    req = request.Request(BASE + path, headers={"Cookie": CK})
+    with request.urlopen(req, timeout=15) as r:
         return r.read().decode("utf-8", errors="replace")
 
 def post_form(path, data):
-    req = urllib.request.Request(BASE + path, data=urllib.parse.urlencode(data).encode(), method="POST",
-        headers={"Cookie": COOKIE, "Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req, timeout=15) as r: return r.status
+    req = request.Request(BASE + path, data=parse.urlencode(data).encode(), method="POST",
+        headers={"Cookie": CK, "Content-Type": "application/x-www-form-urlencoded"})
+    with request.urlopen(req, timeout=15) as r: return r.status
 
 class PageParser(HTMLParser):
     def __init__(self):
@@ -42,11 +43,11 @@ def crawl_unique(path_tpl, key_col=0, max_pages=50):
         for row in pp.rows:
             if len(row) <= key_col or not row[key_col] or row[key_col] in seen_ids: continue
             seen_ids.add(row[key_col]); out.append(row); add += 1
-        if not add: break  # dừng khi không còn ID mới
+        if not add: break
     return out
 ```
 
-1. **Không đoán URL:** bóc `<a href>`/`<form action>` (`pp.links`, `pp.forms`) trước khi `GET`/`POST`.
-2. **Parse theo `<tr>` bằng `html.parser`:** cấm `re.findall` rời cột rồi `zip()`, cấm hardcode `<table>`.
-3. **Dedup theo ID (`seen_ids`)** khi phân trang; dừng khi trang mới không có ID mới.
-4. Lưu `/tmp/` lọc Python; mail giữ `in_reply_to`, `to`/`cc`, `Re: ...`; read-only cấm `POST`.
+1. **Không đoán URL:** đọc `pp.links`/`pp.forms` trước khi `GET`/`POST`.
+2. **Parse `<tr>` bằng `html.parser`:** cấm `re.findall` rời cột rồi `zip()`.
+3. **Phân trang:** dedup theo `seen_ids`, dừng khi hết ID mới.
+4. Lọc qua `/tmp/`; mail giữ `in_reply_to`, `to`/`cc`, `Re:`; read-only cấm `POST`.

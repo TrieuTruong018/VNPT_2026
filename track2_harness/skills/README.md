@@ -1,6 +1,6 @@
 # Danh sách 6 Executable L3 Skills (`track2_harness/skills/`)
 
-**Owner:** Trương Phú Triệu (`@TrieuTruong018`) — branch `feat/prompts-skills`
+**Owner:** Trương Phú Triệu (`@TrieuTruong018`) — branch `feat/prompts-skills-v2`
 
 Quy tắc thiết kế (theo nghiên cứu **SkillsBench** & BTC Vòng 2):
 - Mỗi file ngắn gọn, **nghiêm ngặt `< 2,600` ký tự (`< 600` token)** và `<= 60` dòng (kiểm tự động trong `tests/test_skills.py`).

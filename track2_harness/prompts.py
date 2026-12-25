@@ -1,6 +1,6 @@
 """Concise system prompt for Track 2 (2026) — Coding-First autonomy, zero domain if-else.
 
-Owner: Trương Phú Triệu (@TrieuTruong018) — branch: feat/prompts-skills
+Owner: Trương Phú Triệu (@TrieuTruong018) — branch: feat/prompts-skills-v2
 """
 
 from __future__ import annotations

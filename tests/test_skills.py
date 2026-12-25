@@ -33,7 +33,7 @@ def _extract_python_blocks(markdown: str) -> list[str]:
 
 
 # 1. Skill Loader tests
-def test_skill_store_lists_all_six_skills_and_rejects_traversal():
+def test_skill_store_lists_all_six_skills_and_rejects_traversal(tmp_path: pathlib.Path, monkeypatch):
     store = SkillStore()
     names = store.list_skills()
     assert names == EXPECTED_SKILLS
@@ -42,9 +42,22 @@ def test_skill_store_lists_all_six_skills_and_rejects_traversal():
     assert spec.name == "load_skill"
     assert spec.parameters["properties"]["name"]["enum"] == EXPECTED_SKILLS
 
-    for bad_name in ("../secret", "..\\secret", "sub/skill", r"sub\skill", "nonexistent_skill"):
+    for bad_name in ("", "README", "../secret", "..\\secret", "sub/skill", r"sub\skill", "nonexistent_skill"):
         res = store.load_skill(bad_name)
         assert res.is_error, f"Expected error for invalid skill name: {bad_name}"
+
+    # Read error (OSError) must return ToolResult(is_error=True) instead of crashing
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir()
+    (skills_dir / "demo.md").write_text("# Demo", encoding="utf-8")
+    custom_store = SkillStore(skills_dir)
+
+    def _boom(self, *args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(pathlib.Path, "read_text", _boom)
+    err_res = custom_store.load_skill("demo")
+    assert err_res.is_error and "Failed to read skill" in err_res.output
 
 
 # 2. Skill Quality & AST syntax tests
@@ -139,21 +152,32 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
         '<a href="/orders?page=2">Next</a>'
         '<form method="post" action="/orders/approve"></form>'
         '<table>'
-        '<tr><th>ID</th><th>Total</th></tr>'
-        '<tr><td>ORD-01</td><td>100</td></tr>'
+        '<thead><tr><th>ID</th><th>Total</th></tr></thead>'
+        '<tbody>'
+        '<tr><th scope="row">ORD-01</th><td>100</td></tr>'
         '<tr><td>ORD-02</td><td>200</td></tr>'
-        '</table></body></html>'
+        '</tbody></table></body></html>'
     )
     parser = PageParser()
     parser.feed(sample_html)
     assert parser.links == ["/orders?page=2"]
     assert parser.forms == [("POST", "/orders/approve")]
-    assert parser.rows == [["ID", "Total"], ["ORD-01", "100"], ["ORD-02", "200"]]
+    assert parser.headers == [["ID", "Total"]]
+    assert parser.rows == [["ORD-01", "100"], ["ORD-02", "200"]]
 
+    # Table without <thead> + repeated header on page 2 + th scope="row" preserved
     pages = {
-        "/orders?page=1": "<table><tr><td>ORD-01</td><td>100</td></tr><tr><td>ORD-02</td><td>200</td></tr></table>",
-        "/orders?page=2": "<table><tr><td>ORD-02</td><td>200</td></tr><tr><td>ORD-03</td><td>300</td></tr></table>",
-        "/orders?page=3": "<table><tr><td>ORD-01</td><td>100</td></tr></table>",
+        "/orders?page=1": (
+            '<table><tr><th>ID</th><th>Total</th></tr>'
+            '<tr><th scope="row">ORD-01</th><td>100</td></tr>'
+            '<tr><td>ORD-02</td><td>200</td></tr></table>'
+        ),
+        "/orders?page=2": (
+            '<table><tr><th>ID</th><th>Total</th></tr>'
+            '<tr><td>ORD-02</td><td>200</td></tr>'
+            '<tr><td>ORD-03</td><td>300</td></tr></table>'
+        ),
+        "/orders?page=3": "<table><tr><th>ID</th><th>Total</th></tr><tr><td>ORD-01</td><td>100</td></tr></table>",
     }
     ns["get_html"] = lambda path: pages.get(path, "")
     rows = crawl_unique("/orders?page={page}", key_col=0, max_pages=10)
@@ -171,17 +195,34 @@ def test_excel_libreoffice_reads_inline_shared_and_numeric_cells(tmp_path: pathl
     assert py_blocks
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "excel_libreoffice.md", "exec"), ns)
-    read_xlsx_sheet1 = ns["read_xlsx_sheet1"]
-    assert callable(read_xlsx_sheet1)
+    read_xlsx_sheet = ns["read_xlsx_sheet"]
+    assert callable(read_xlsx_sheet)
 
+    # Workbook where tab 1 maps to sheet3.xml and tab 2 maps to sheet1.xml (OOXML rels)
     xlsx_path = tmp_path / "sample.xlsx"
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets>'
+        '<sheet name="TongHop" sheetId="1" r:id="rIdTab1"/>'
+        '<sheet name="ChiTiet" sheetId="2" r:id="rIdTab2"/>'
+        '</sheets></workbook>'
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rIdTab1" Target="worksheets/sheet3.xml"/>'
+        '<Relationship Id="rIdTab2" Target="/xl/worksheets/sheet1.xml"/>'
+        '</Relationships>'
+    )
     shared_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         "<si><t>Ca sáng</t></si>"
         "</sst>"
     )
-    sheet_xml = (
+    sheet3_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         "<sheetData><row r=\"1\">"
@@ -190,11 +231,24 @@ def test_excel_libreoffice_reads_inline_shared_and_numeric_cells(tmp_path: pathl
         '<c r="C1"><v>42</v></c>'
         "</row></sheetData></worksheet>"
     )
+    sheet1_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        "<sheetData><row r=\"1\">"
+        '<c r="A1" t="inlineStr"><is><t>Tab 2 OK</t></is></c>'
+        "</row></sheetData></worksheet>"
+    )
     with zipfile.ZipFile(xlsx_path, "w") as zf:
+        zf.writestr("xl/workbook.xml", workbook_xml)
+        zf.writestr("xl/_rels/workbook.xml.rels", rels_xml)
         zf.writestr("xl/sharedStrings.xml", shared_xml)
-        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        zf.writestr("xl/worksheets/sheet3.xml", sheet3_xml)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet1_xml)
 
-    assert read_xlsx_sheet1(str(xlsx_path)) == [["Nguyễn Văn A", "Ca sáng", "42"]]
+    assert read_xlsx_sheet(str(xlsx_path), sheet_index=1) == [["Nguyễn Văn A", "Ca sáng", "42"]]
+    assert read_xlsx_sheet(str(xlsx_path), sheet_index=2) == [["Tab 2 OK"]]
+    with pytest.raises(IndexError):
+        read_xlsx_sheet(str(xlsx_path), sheet_index=3)
 
 
 def test_gui_and_policy_skills_runtime_and_guardrails():
@@ -245,9 +299,12 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     # Round 2 offline guardrail: explicitly forbid pip install & apt-get
     assert "pip install" in BASE_SYSTEM_PROMPT and "apt-get" in BASE_SYSTEM_PROMPT
     assert "TUYỆT ĐỐI KHÔNG" in BASE_SYSTEM_PROMPT
-    # Round 2 GUI-only guardrail: mandatory gui_action, forbid curl/HTTP API/run_shell/DB bypass
+    # Round 2 GUI-only guardrail: load gui_navigation when task requires GUI, forbid bypass
+    assert "load_skill('gui_navigation')" in BASE_SYSTEM_PROMPT
     assert "BẮT BUỘC" in BASE_SYSTEM_PROMPT and "bypass" in BASE_SYSTEM_PROMPT
     assert "gỡ khỏi bảng kết quả" in BASE_SYSTEM_PROMPT
+    # Conditional deadline handling rule
+    assert "sắp hết thời gian" in BASE_SYSTEM_PROMPT and "deadline" in BASE_SYSTEM_PROMPT
     assert "policy.pdf" in prompt
     for name in EXPECTED_SKILLS:
         assert name in prompt

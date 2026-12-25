@@ -56,7 +56,7 @@ def test_skill_store_lists_all_six_skills_and_rejects_traversal():
         ("pdf_vietnamese_legacy", "pdftotext"),
         ("handwriting_and_stamps", "red_stamp"),
         ("gui_navigation", "WARN: screen unchanged"),
-        ("policy_compliance_audit", "UNKNOWN"),
+        ("policy_compliance_audit", "NOT MET"),
     ],
 )
 def test_each_l3_skill_meets_skillsbench_and_syntax_rules(skill_name: str, required_keyword: str):
@@ -203,18 +203,26 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     assert "WARN: screen unchanged" in gui_text
     assert "WARN: screen returned to state" in gui_text
     assert "WARN: oscillation loop" in gui_text
-    assert "curl http://gui.local:8000" in gui_text
+    assert "curl *.local" in gui_text and "curl http://gui.local:8000" in gui_text
     assert "BẮT BUỘC" in gui_text and "bypass" in gui_text
     assert "gỡ khỏi bảng kết quả" in gui_text
+    assert "xdotool type" in gui_text
+    assert "<12K" in gui_text and "Working Memory" in gui_text
 
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
+    assert "RubricRefine" in policy_text and "Code-as-Auditor" in policy_text
+    assert "MET" in policy_text and "NOT MET" in policy_text
     py_blocks = _extract_python_blocks(policy_text)
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "policy_compliance_audit.md", "exec"), ns)
     evaluate_checks = ns["evaluate_checks"]
-    assert evaluate_checks({"date": "PASS", "stamp": "PASS"}) == (True, [])
-    ok, blockers = evaluate_checks({"date": "PASS", "stamp": "UNKNOWN"})
-    assert ok is False and "stamp=UNKNOWN" in blockers
+    assert_compliant = ns["assert_compliant"]
+    assert evaluate_checks({"date": "MET", "stamp": "MET"}) == (True, [])
+    assert_compliant({"date": "MET", "stamp": "MET"})
+    ok, blockers = evaluate_checks({"date": "MET", "stamp": "NOT MET"})
+    assert ok is False and "stamp=NOT MET" in blockers
+    with pytest.raises(AssertionError, match="stamp=NOT MET"):
+        assert_compliant({"date": "MET", "stamp": "NOT MET"})
 
 
 def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():

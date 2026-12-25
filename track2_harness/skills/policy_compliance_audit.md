@@ -1,26 +1,28 @@
-# Skill: `policy_compliance_audit` — Đối Chiếu Quy Chế Trước Khi Duyệt / Sửa Dữ Liệu
+# Skill: `policy_compliance_audit` — Kiểm Toán Quy Chế (`RubricRefine` / `Code-as-Auditor`)
 
-Áp dụng cho mọi nhiệm vụ cần kiểm toán tuân thủ quy chế (hoàn tiền, mã giảm giá, công tác phí, nghỉ phép, công nợ, duyệt phiếu chi, xếp lịch).
+Áp dụng cho mọi nhiệm vụ đối chiếu quy chế (hoàn tiền, mã giảm giá, công tác phí, nghỉ phép, công nợ, duyệt phiếu chi, xếp lịch) trước khi mutate bất kỳ bản ghi nào.
 
-## Quy trình 4 bước trước khi mutate bất kỳ bản ghi nào
+## Quy trình 4 bước `Code-as-Auditor`
 1. **Đọc đủ nguồn luật & bằng chứng:** Gom toàn bộ quy chế PDF/TXT, email (`mail.local`), bảng tính và ảnh chứng từ (kiểm chữ ký/con dấu đỏ bằng `inspect_image`).
-2. **Trích điều kiện thực tế từ tài liệu → chấm từng tiêu chí thành `PASS` / `FAIL` / `UNKNOWN` bằng Python:**
+2. **Tách tiêu chí nhị phân `MET` / `NOT MET` (`RubricRefine`):** Mọi bằng chứng thiếu, mờ hoặc chưa xác minh được **BẮT BUỘC** gán `NOT MET` (tuyệt đối không tự nâng thành `MET`). Luôn chạy `assert_compliant` bằng Python trước khi duyệt hoặc ghi output:
 
 ```python
 from typing import Literal
 
-Status = Literal["PASS", "FAIL", "UNKNOWN"]
+Verdict = Literal["MET", "NOT MET"]
 
-def evaluate_checks(checks: dict[str, Status]) -> tuple[bool, list[str]]:
-    """Chỉ duyệt khi MỌI điều kiện bắt buộc đều PASS; UNKNOWN tuyệt đối không tự đổi thành PASS."""
-    blockers = [f"{name}={status}" for name, status in checks.items() if status != "PASS"]
+def evaluate_checks(checks: dict[str, Verdict]) -> tuple[bool, list[str]]:
+    """Chỉ duyệt khi MỌI tiêu chí bắt buộc đều MET; bằng chứng thiếu/mờ/unknown = NOT MET."""
+    blockers = [f"{name}={v}" for name, v in checks.items() if v != "MET"]
     return (len(blockers) == 0), blockers
+
+def assert_compliant(checks: dict[str, Verdict]) -> None:
+    """Bắt buộc assert trước khi thực hiện POST/PUT/DELETE, gửi mail hoặc ghi /app/output/."""
+    ok, blockers = evaluate_checks(checks)
+    assert ok, f"Blocked by NOT MET criteria: {', '.join(blockers)}"
 ```
 
-3. **Phân tách rõ kết quả xử lý:**
-   - **Tất cả điều kiện `PASS`:** thực hiện đúng hành động đề yêu cầu (duyệt, hoàn tiền, gửi email xác nhận).
-   - **Có bất kỳ `FAIL` hoặc `UNKNOWN`:** không tự ý duyệt; kiểm tra lại bằng chứng nếu còn `UNKNOWN` (zoom ảnh/đọc kỹ mail) hoặc từ chối kèm lý do cụ thể trong `blockers`.
-4. **Zero Side-Effects (chống sửa nhầm):**
-   - Tuyệt đối **KHÔNG** tạo/sửa/hủy/xóa bản ghi ngoài phạm vi yêu cầu.
-   - Khi trả lời email trên `mail.local`: kiểm tra đúng người nhận, `in_reply_to`, và số liệu đã kiểm chứng bằng Python.
-   - Cuối cùng luôn gọi `finish_task` kiểm tra `/app/output/` và trạng thái cuối.
+3. **Phân tách hành động theo kết quả kiểm toán:**
+   - **Tất cả `MET` (`assert_compliant` qua):** thực hiện đúng hành động đề yêu cầu (duyệt, hoàn tiền, gửi email xác nhận).
+   - **Có bất kỳ `NOT MET`:** dừng duyệt ngay; nếu do bằng chứng mờ thì zoom ảnh/đọc lại mail để kiểm chứng, nếu vẫn `NOT MET` thì từ chối kèm danh sách `blockers`.
+4. **Zero Side-Effects:** Không tạo/sửa/hủy/xóa bản ghi ngoài phạm vi; email trên `mail.local` kiểm đúng người nhận, `in_reply_to`, và gọi `finish_task` kiểm `/app/output/` trước khi kết thúc.

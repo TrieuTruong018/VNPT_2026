@@ -57,6 +57,10 @@ _TEXT_ONLY_EXTENSIONS = frozenset(
         ".toml",
         ".yaml",
         ".yml",
+        ".docx",
+        ".doc",
+        ".xlsx",
+        ".xls",
     }
 )
 

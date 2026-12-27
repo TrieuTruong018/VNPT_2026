@@ -44,5 +44,5 @@ def batch_extract_dir(root: str) -> list[dict]:
     return rows
 ```
 
-1. Chuẩn hóa **Unicode NFC**; nạp `hex_table` nếu đề cấp bảng VNI/VISCII; không sửa file gốc.
-2. Lưu toàn bộ kết quả `batch_extract_dir` vào `/tmp/docs.json` rồi in bảng tóm tắt 1 lần (cấm `cat`/`head`/`tail` lẻ tẻ).
+1. Chuẩn hóa **Unicode NFC**; khi xử lý batch chọn đúng bảng mã từng file (`tcvn3`/`cp1258`/`utf-8-sig`/`hex_table`), không sửa file gốc.
+2. Lưu kết quả `batch_extract_dir` vào `/tmp/work_notes.json` rồi in bảng tóm tắt 1 lần; **kiểm chứng công thức quy ước PDF trên 1–2 mẫu nhỏ** trước khi tính toàn bộ.

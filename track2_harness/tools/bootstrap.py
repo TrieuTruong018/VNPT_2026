@@ -8,7 +8,6 @@ from track2_harness.tools.shell import exec_with_timeout
 
 APP_DIR = "/app"
 OUTPUT_DIR = "/app/output"
-SOURCE_DIRS = ("/app/files", "/app/du_lieu_cu", "/app/chia_se")
 STATE_DIR = "/tmp/.vnpt_harness"
 SERVICE_HOSTS = ("shop.local", "mail.local", "erp.local", "gui.local")
 SERVICE_PORTS = (80, 8000, 8080)
@@ -143,9 +142,7 @@ def save_state():
     os.replace(state_file + ".tmp", state_file)
 
     budget, deadline = BACKUP_BYTES, time.monotonic() + BACKUP_SECONDS
-    sources = tuple(d + os.sep for d in config["sources"])
-    files = [(entry[1], path) for path, entry in entries.items() if entry[0] == "file" and path.startswith(sources)]
-    for n, path in sorted(files):
+    for n, path in sorted((entry[1], path) for path, entry in entries.items() if entry[0] == "file"):
         budget -= n
         if budget < 0 or time.monotonic() > deadline:
             break
@@ -154,11 +151,13 @@ def save_state():
             os.makedirs(os.path.dirname(copy), exist_ok=True)
             shutil.copy2(path, copy)
         except OSError:
-            pass
+            if os.path.isfile(copy):
+                os.remove(copy)
 
 
 services = {}
 services_deadline = time.monotonic() + 3
+codecs.lookup("idna")
 threads = [threading.Thread(target=find_open_ports, args=(h,), daemon=True) for h in config["hosts"]]
 for t in threads:
     t.start()
@@ -182,7 +181,6 @@ _PROBE_CONFIG = {
     "app": APP_DIR,
     "output": OUTPUT_DIR,
     "state": STATE_DIR,
-    "sources": SOURCE_DIRS,
     "hosts": SERVICE_HOSTS,
     "ports": SERVICE_PORTS,
 }
@@ -211,9 +209,7 @@ done
 if ! command -v python3 >/dev/null 2>&1; then
   echo "===TREE==="; find {APP_DIR} -maxdepth 3 2>/dev/null | sort | head -n 120
 fi
-timeout 15 python3 -u - {shlex.quote(json.dumps(_PROBE_CONFIG))} 2>/dev/null <<'PY' || true
-{PROBE_PY}
-PY
+timeout 15 python3 -u -c {shlex.quote(PROBE_PY)} {shlex.quote(json.dumps(_PROBE_CONFIG))} 2>/dev/null || true
 """
 
 
@@ -281,6 +277,14 @@ def parse_bootstrap_output(raw: str) -> BootstrapInfo:
     silent = [host for host in SERVICE_HOSTS if open_ports.get(host) == []]
     if silent:
         summary.append(f"hosts_without_open_port={silent} (tried {SERVICE_PORTS}, may still be starting)")
+    if gui_mode == "http" and "SERVICES" in sections:
+        hidden = [host for host in SERVICE_HOSTS if host != "gui.local" and host not in open_ports]
+        summary.append(
+            "GUI_ONLY: the application opens only in the browser on the virtual screen. "
+            f"{hidden} and every other host missing from reachable_services cannot be reached from run_shell: "
+            "work on them with gui_action and do not spend calls on curl or Python requests to them. "
+            "gui_action already talks to gui.local for you"
+        )
     if "SERVICES" not in sections:
         summary.append("WARNING: environment probe incomplete, check anything not listed here yourself")
 

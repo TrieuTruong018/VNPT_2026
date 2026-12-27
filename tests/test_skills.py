@@ -153,7 +153,7 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     res = SkillStore().load_skill("web_cookie_erp")
     assert not res.is_error
     assert "PageParser" in res.output and "crawl_unique" in res.output
-    assert "seen_ids" in res.output and "g=0" in res.output
+    assert "seen" in res.output and "next_link" in res.output and "g=0" in res.output
 
     py_blocks = _extract_python_blocks(res.output)
     assert py_blocks
@@ -181,23 +181,29 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     assert parser.headers == [["ID", "Total"]]
     assert parser.rows == [["ORD-01", "100"], ["ORD-02", "200"]]
 
-    # Table without <thead> + repeated header on page 2 + <th scope="row"> preserved
+    # Table without <thead> + page 2 has ONLY duplicate rows BUT has a Next link -> MUST follow Next to page 3!
     pages = {
         "/orders?page=1": (
             '<table><tr><th>ID</th><th>Total</th></tr>'
             '<tr><th scope="row">ORD-01</th><td>100</td></tr>'
             '<tr><td>ORD-02</td><td>200</td></tr></table>'
+            '<a href="/orders?page=2">Next</a>'
         ),
         "/orders?page=2": (
             '<table><tr><th>ID</th><th>Total</th></tr>'
-            '<tr><td>ORD-02</td><td>200</td></tr>'
+            '<tr><td>ORD-01</td><td>100</td></tr>'
+            '<tr><td>ORD-02</td><td>200</td></tr></table>'
+            '<a href="/orders?page=3">Tiếp »</a>'
+        ),
+        "/orders?page=3": (
+            '<table><tr><th>ID</th><th>Total</th></tr>'
             '<tr><td>ORD-03</td><td>300</td></tr></table>'
         ),
-        "/orders?page=3": "<table><tr><th>ID</th><th>Total</th></tr><tr><td>ORD-01</td><td>100</td></tr></table>",
     }
     ns["get_html"] = lambda path: pages.get(path, "")
     rows = crawl_unique("/orders?page={page}", key_col=0, max_pages=10)
     assert rows == [["ORD-01", "100"], ["ORD-02", "200"], ["ORD-03", "300"]]
+    assert "/assets/app.js" in res.output and "nextOffset" in res.output
 
 
 # 5. Excel OOXML multi-sheet + inlineStr + GUI + Policy runtime & content regression tests
@@ -295,11 +301,14 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "policy_compliance_audit.md", "exec"), ns)
     require_fields = ns["require_fields"]
+    has_overlap = ns["has_overlap"]
     evaluate_checks = ns["evaluate_checks"]
     assert_compliant = ns["assert_compliant"]
     assert require_fields([{"id": "1", "amount": "100"}], ["id", "amount"]) == (True, [])
     assert require_fields([{"id": "1"}], ["id", "discount"]) == (False, ["discount"])
     assert require_fields([], ["id"]) == (False, ["id"])
+    assert has_overlap([("09:00", "10:00"), ("10:00", "11:00")]) is False
+    assert has_overlap([("09:00", "10:30"), ("10:00", "11:00")]) is True
     assert evaluate_checks({"date": "MET", "stamp": "MET"}) == (True, [])
     assert_compliant({"date": "MET", "stamp": "MET"})
     ok, blockers = evaluate_checks({"date": "MET", "stamp": "NOT MET"})
@@ -360,6 +369,9 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "TUYỆT ĐỐI KHÔNG" in BASE_SYSTEM_PROMPT
     # Sprint Round 2: 1-script batch read, rule-function separation, anti-hallucination, separate write/mutate, g=0 dedup
     assert "1 script Python duy nhất" in BASE_SYSTEM_PROMPT
+    assert "/tmp/work_notes.json" in BASE_SYSTEM_PROMPT
+    assert 'load_skill("web_cookie_erp")' in BASE_SYSTEM_PROMPT
+    assert ".docx" in BASE_SYSTEM_PROMPT
     assert "KHONG_DU_DU_LIEU" in BASE_SYSTEM_PROMPT and "tự bịa" in BASE_SYSTEM_PROMPT
     assert "hàm Python" in BASE_SYSTEM_PROMPT
     assert "Tách riêng thao tác ghi/mutate" in BASE_SYSTEM_PROMPT

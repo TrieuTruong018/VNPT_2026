@@ -50,8 +50,12 @@ GUI_ACTION_SPEC = ToolSpec(
     name="gui_action",
     description=(
         "Tương tác màn hình desktop GUI (tự động hỗ trợ cả HTTP Desktop 1280x720 lẫn X11 DISPLAY=:99 1280x800). "
-        "QUAN TRỌNG: truyền tọa độ chuẩn hóa `x_norm`, `y_norm` trong khoảng **0..1000** (KHÔNG dùng pixel thô). "
-        "Mẹo: nếu cần ghi đè giá trị cũ trong ô nhập liệu, gọi `key='ctrl+a'` trước khi gọi `type_text`."
+        "QUY TẮC BẮT BUỘC: truyền tọa độ chuẩn hóa `x_norm`, `y_norm` trong khoảng **0..1000** (KHÔNG dùng pixel thô). "
+        "TUYỆT ĐỐI KHÔNG thoát ra `run_shell` để chạy `xdotool`, `import`, `scrot`, hay `curl http://gui.local:8000` — "
+        "mọi thao tác màn hình BẮT BUỘC đi qua `gui_action`. "
+        "Mẹo tăng tốc: để ghi đè ô nhập liệu trong 1 lượt duy nhất (an toàn cho cả Tkinter lẫn Chromium), "
+        "dùng `action='clear_and_type'` với `(x_norm, y_norm, text)` (hoặc `triple_click` để bôi đen dòng). "
+        "Lưu ý: `scroll` trên HTTP chỉ hỗ trợ `up`/`down` và tự clamp `amount` trong khoảng `1..10`."
     ),
     parameters={
         "type": "object",
@@ -63,6 +67,8 @@ GUI_ACTION_SPEC = ToolSpec(
                     "zoom",
                     "click",
                     "double_click",
+                    "triple_click",
+                    "clear_and_type",
                     "drag",
                     "type_text",
                     "key",
@@ -91,7 +97,9 @@ GUI_ACTION_SPEC = ToolSpec(
     },
 )
 
-_MUTATING_ACTIONS = frozenset({"click", "double_click", "drag", "type_text", "key", "scroll", "wait"})
+_MUTATING_ACTIONS = frozenset(
+    {"click", "double_click", "triple_click", "clear_and_type", "drag", "type_text", "key", "scroll", "wait"}
+)
 _THUMB_SIZE = (160, 100)
 
 
@@ -139,6 +147,22 @@ def build_screenshot_command(mode: Literal["http", "x11"], remote_path: str = "/
     raise ValueError(f"Unsupported GUI mode: {mode!r}")
 
 
+def _derive_zoom_crop_box_from_px(
+    cx: int,
+    cy: int,
+    width: int,
+    height: int,
+) -> tuple[int, int, int, int]:
+    """Build a half-screen zoom box centered around pixel `(cx, cy)`."""
+    half_w = max(1, width // 4)
+    half_h = max(1, height // 4)
+    box_w = min(width, half_w * 2)
+    box_h = min(height, half_h * 2)
+    x0 = max(0, min(width - box_w, int(cx) - half_w))
+    y0 = max(0, min(height - box_h, int(cy) - half_h))
+    return (x0, y0, x0 + box_w, y0 + box_h)
+
+
 def _derive_zoom_crop_box(
     x_norm: float,
     y_norm: float,
@@ -147,13 +171,89 @@ def _derive_zoom_crop_box(
 ) -> tuple[int, int, int, int]:
     """Build a half-screen zoom box centered around normalized `(x_norm, y_norm)`."""
     cx, cy = norm_to_screen_px(x_norm, y_norm, width, height)
-    half_w = max(1, width // 4)
-    half_h = max(1, height // 4)
-    box_w = min(width, half_w * 2)
-    box_h = min(height, half_h * 2)
-    x0 = max(0, min(width - box_w, cx - half_w))
-    y0 = max(0, min(height - box_h, cy - half_h))
-    return (x0, y0, x0 + box_w, y0 + box_h)
+    return _derive_zoom_crop_box_from_px(cx, cy, width, height)
+
+
+_X11_MODIFIER_ALIASES = {
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "alt": "alt",
+    "shift": "shift",
+    "super": "super",
+    "meta": "super",
+    "win": "super",
+    "cmd": "super",
+}
+_X11_KEY_ALIASES = {
+    "enter": "Return",
+    "return": "Return",
+    "esc": "Escape",
+    "escape": "Escape",
+    "backspace": "BackSpace",
+    "bs": "BackSpace",
+    "tab": "Tab",
+    "space": "space",
+    "del": "Delete",
+    "delete": "Delete",
+    "pagedown": "Page_Down",
+    "pgdn": "Page_Down",
+    "page_down": "Page_Down",
+    "pageup": "Page_Up",
+    "pgup": "Page_Up",
+    "page_up": "Page_Up",
+    "home": "Home",
+    "end": "End",
+    "up": "Up",
+    "arrowup": "Up",
+    "down": "Down",
+    "arrowdown": "Down",
+    "left": "Left",
+    "arrowleft": "Left",
+    "right": "Right",
+    "arrowright": "Right",
+    **{f"f{i}": f"F{i}" for i in range(1, 13)},
+}
+
+
+def _normalize_key_tokens(key: str) -> list[str]:
+    """Normalize common VLM key names/chords into canonical keysym tokens shared by X11 & HTTP."""
+    parts = [p.strip() for p in (key or "").split("+") if p.strip()]
+    if not parts:
+        return ["Return"]
+    has_modifier = any(p.lower() in _X11_MODIFIER_ALIASES for p in parts)
+    normalized: list[str] = []
+    for part in parts:
+        low = part.lower()
+        if low in _X11_MODIFIER_ALIASES:
+            normalized.append(_X11_MODIFIER_ALIASES[low])
+        elif low in _X11_KEY_ALIASES:
+            normalized.append(_X11_KEY_ALIASES[low])
+        elif has_modifier and len(part) == 1 and part.isascii() and part.isalpha():
+            normalized.append(part.lower())
+        else:
+            normalized.append(part)
+    return normalized
+
+
+def _normalize_x11_key(key: str) -> str:
+    """Normalize common VLM key names/chords into `xdotool` keysym syntax."""
+    return "+".join(_normalize_key_tokens(key))
+
+
+def _normalize_http_keys(key: str) -> list[str]:
+    """Normalize common VLM key names/chords into HTTP GUI `keys` list."""
+    return _normalize_key_tokens(key)
+
+
+def _build_x11_paste_cmd(prefix: str, safe: str) -> str:
+    """Build X11 clipboard paste command preserving UTF-8 Vietnamese uppercase & diacritics."""
+    return (
+        f"if command -v xclip >/dev/null 2>&1 && printf %s {safe} | LC_ALL=C.UTF-8 {prefix}xclip -selection clipboard >/dev/null 2>&1; then "
+        f"sleep 0.05 && {prefix}xdotool key --clearmodifiers ctrl+v; "
+        f"elif command -v xsel >/dev/null 2>&1 && printf %s {safe} | LC_ALL=C.UTF-8 {prefix}xsel --clipboard --input >/dev/null 2>&1; then "
+        f"sleep 0.05 && {prefix}xdotool key --clearmodifiers ctrl+v; "
+        f"else {prefix}xdotool type --clearmodifiers --delay 20 -- {safe}; fi"
+    )
 
 
 def build_x11_command(
@@ -184,6 +284,28 @@ def build_x11_command(
             raise ValueError("double_click requires x_norm and y_norm")
         px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
         return f"{prefix}xdotool mousemove {px} {py} click --repeat 2 1"
+    if action == "triple_click":
+        if x_norm is None or y_norm is None:
+            raise ValueError("triple_click requires x_norm and y_norm")
+        px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
+        return f"{prefix}xdotool mousemove {px} {py} click --repeat 3 --delay 40 1"
+    if action == "clear_and_type":
+        steps: list[str] = []
+        if x_norm is not None and y_norm is not None:
+            px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
+            # Triple-click clears single-line Tkinter Entry fields where Ctrl+A may be ignored.
+            steps.append(
+                f"{prefix}xdotool mousemove {px} {py} click --repeat 3 --delay 40 1 "
+                f"&& sleep 0.04 && {prefix}xdotool key --clearmodifiers BackSpace && sleep 0.03"
+            )
+        # Follow with Ctrl+A + BackSpace to clear multi-line Chromium/GTK/Qt textareas cleanly.
+        steps.append(
+            f"{prefix}xdotool key --clearmodifiers ctrl+a && sleep 0.03 "
+            f"&& {prefix}xdotool key --clearmodifiers BackSpace"
+        )
+        if text:
+            steps.append(f"sleep 0.03 && ({_build_x11_paste_cmd(prefix, shlex.quote(text))})")
+        return " && ".join(steps)
     if action == "drag":
         if None in (x_norm, y_norm, end_x_norm, end_y_norm):
             raise ValueError("drag requires x_norm, y_norm, end_x_norm, end_y_norm")
@@ -191,18 +313,11 @@ def build_x11_command(
         ex, ey = norm_to_screen_px(end_x_norm, end_y_norm, width, height, crop_box)  # type: ignore[arg-type]
         return f"{prefix}xdotool mousemove {sx} {sy} mousedown 1 mousemove {ex} {ey} mouseup 1"
     if action == "type_text":
-        safe = shlex.quote(text or "")
         # Use clipboard paste with small settle delay to avoid X11 clipboard race; redirect
         # stdout/stderr so xclip's background clipboard owner does not keep exec pipes open.
-        return (
-            f"if command -v xclip >/dev/null 2>&1 && printf %s {safe} | {prefix}xclip -selection clipboard >/dev/null 2>&1; then "
-            f"sleep 0.05 && {prefix}xdotool key --clearmodifiers ctrl+v; "
-            f"elif command -v xsel >/dev/null 2>&1 && printf %s {safe} | {prefix}xsel --clipboard --input >/dev/null 2>&1; then "
-            f"sleep 0.05 && {prefix}xdotool key --clearmodifiers ctrl+v; "
-            f"else {prefix}xdotool type --clearmodifiers --delay 20 -- {safe}; fi"
-        )
+        return _build_x11_paste_cmd(prefix, shlex.quote(text or ""))
     if action == "key":
-        return f"{prefix}xdotool key --clearmodifiers {shlex.quote(key or 'Return')}"
+        return f"{prefix}xdotool key --clearmodifiers {shlex.quote(_normalize_x11_key(key or 'Return'))}"
     if action == "scroll":
         btn_map = {"up": 4, "down": 5, "left": 6, "right": 7}
         btn = btn_map.get((direction or "down").lower(), 5)
@@ -210,13 +325,37 @@ def build_x11_command(
         if x_norm is not None and y_norm is not None:
             px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
             move = f"mousemove {px} {py} "
-        return f"{prefix}xdotool {move}click --repeat {max(1, int(amount))} {btn}"
+        return f"{prefix}xdotool {move}click --repeat {max(1, min(50, int(amount)))} {btn}"
     if action == "wait":
         return f"sleep {max(0.1, min(10.0, float(wait_sec))):.2f}"
     raise ValueError(f"Unsupported X11 action: {action!r}")
 
 
 _HTTP_STATUS_MARKER_RE = re.compile(r"\r?\n?__HTTP_STATUS__:(\d{3})\s*$")
+
+
+def _is_soft_http_error(body_out: str) -> bool:
+    """Detect structured JSON error bodies returned with HTTP 2xx."""
+    stripped = (body_out or "").strip()
+    if not stripped or not stripped.startswith("{"):
+        return False
+    try:
+        parsed = json.loads(stripped)
+    except ValueError:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    return parsed.get("ok") is False or bool(parsed.get("error"))
+
+
+def _build_http_curl_cmd(body: dict[str, object]) -> str:
+    encoded = json.dumps(body, ensure_ascii=False)
+    return (
+        "curl -sS -w '\\n__HTTP_STATUS__:%{http_code}' -X POST "
+        '-H "Authorization: Bearer $(cat /app/.gui_token)" '
+        f'-H "Content-Type: application/json" --data-binary {shlex.quote(encoded)} '
+        "http://gui.local:8000/v1/action"
+    )
 
 
 def build_http_action_payload(
@@ -250,10 +389,7 @@ def build_http_action_payload(
     if action == "type_text":
         return {"type": "type", "text": text or ""}
     if action == "key":
-        keys = [part.strip() for part in (key or "Return").split("+") if part.strip()]
-        if not keys:
-            keys = ["Return"]
-        return {"type": "key", "keys": keys}
+        return {"type": "key", "keys": _normalize_http_keys(key or "Return")}
     if action == "scroll":
         d = (direction or "down").lower()
         if d in ("left", "right"):
@@ -262,12 +398,67 @@ def build_http_action_payload(
             px, py = width // 2, height // 2
         else:
             px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
-        mag = max(1, min(100, int(amount)))
+        # track2-gui-desktop rejects |dy| outside 1..10 with HTTP 400 (d6.duyet-nghi-phep.s0102).
+        mag = max(1, min(10, int(amount)))
         dy = -mag if d == "up" else mag
         return {"type": "scroll", "x": px, "y": py, "dy": dy}
     if action == "wait":
         return {"type": "wait", "seconds": max(0.1, min(10.0, float(wait_sec)))}
     raise ValueError(f"Unsupported HTTP GUI action: {action!r}")
+
+
+def build_http_action_sequence(
+    action: str,
+    *,
+    width: int = 1280,
+    height: int = 720,
+    x_norm: float | None = None,
+    y_norm: float | None = None,
+    end_x_norm: float | None = None,
+    end_y_norm: float | None = None,
+    text: str | None = None,
+    key: str | None = None,
+    direction: str | None = None,
+    amount: int = 3,
+    crop_box: tuple[int, int, int, int] | None = None,
+    wait_sec: float = 0.5,
+) -> list[dict[str, object]]:
+    """Build 1 or more verified HTTP GUI JSON bodies (supports `triple_click` & `clear_and_type`)."""
+    if action == "triple_click":
+        if x_norm is None or y_norm is None:
+            raise ValueError("triple_click requires x_norm and y_norm")
+        px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
+        return [
+            {"type": "click", "x": px, "y": py},
+            {"type": "key", "keys": ["ctrl", "a"]},
+        ]
+    if action == "clear_and_type":
+        seq: list[dict[str, object]] = []
+        if x_norm is not None and y_norm is not None:
+            px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
+            seq.append({"type": "click", "x": px, "y": py})
+        seq.append({"type": "key", "keys": ["ctrl", "a"]})
+        seq.append({"type": "key", "keys": ["BackSpace"]})
+        if text:
+            seq.append({"type": "type", "text": text})
+        return seq
+    return [
+        build_http_action_payload(
+            action,
+            width=width,
+            height=height,
+            x_norm=x_norm,
+            y_norm=y_norm,
+            end_x_norm=end_x_norm,
+            end_y_norm=end_y_norm,
+            text=text,
+            key=key,
+            direction=direction,
+            amount=amount,
+            crop_box=crop_box,
+            wait_sec=wait_sec,
+        )
+    ]
 
 
 class UnifiedGuiTool:
@@ -277,18 +468,24 @@ class UnifiedGuiTool:
         self,
         mode: Literal["http", "x11"] = "http",
         *,
-        max_edge: int = 1600,
+        max_edge: int = 1280,
         zoom_scale: float = 2.0,
+        prefer_jpeg_over_bytes: int = 200_000,
+        jpeg_quality: int = 85,
         screenshot_remote_path: str = "/tmp/_shot.png",
         post_action_delay_sec: float = 0.0,
-        unchanged_threshold_pct: float = 0.15,
+        unchanged_threshold_pct: float = 0.045,
         settle_retry_delay_sec: float = 0.35,
         history_window: int = 8,
     ) -> None:
+        if isinstance(jpeg_quality, bool) or not (1 <= int(jpeg_quality) <= 95):
+            raise ValueError(f"jpeg_quality must be in 1..95, got {jpeg_quality!r}")
         self.mode = mode
         self.width, self.height = default_screen_size(mode)
         self.max_edge = max_edge
         self.zoom_scale = zoom_scale
+        self.prefer_jpeg_over_bytes = prefer_jpeg_over_bytes
+        self.jpeg_quality = int(jpeg_quality)
         self.screenshot_remote_path = screenshot_remote_path
         self.post_action_delay_sec = max(0.0, float(post_action_delay_sec))
         self.unchanged_threshold_pct = max(0.0, float(unchanged_threshold_pct))
@@ -343,6 +540,12 @@ class UnifiedGuiTool:
                 if self.mode == "x11":
                     msg += " | Hint: if Xvfb stopped, restart with 'Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &'"
                 return None, None, None, msg
+            finally:
+                # Round 2 --read-only / 4 GB RAM hygiene: always remove temp screenshot inside container.
+                try:
+                    await env.exec(f"rm -f {shlex.quote(self.screenshot_remote_path)}", timeout_sec=10)
+                except Exception:
+                    pass
 
             try:
                 with Image.open(local_file) as raw:
@@ -356,6 +559,8 @@ class UnifiedGuiTool:
                     zoom_scale=self.zoom_scale,
                     max_edge=self.max_edge,
                     source_ref=f"gui:{self.mode}:{action_label}",
+                    prefer_jpeg_over_bytes=self.prefer_jpeg_over_bytes,
+                    jpeg_quality=self.jpeg_quality,
                 )
             except (FileNotFoundError, UnidentifiedImageError, OSError, ValueError) as exc:
                 return None, None, None, f"invalid screenshot image: {exc}"
@@ -495,7 +700,7 @@ class UnifiedGuiTool:
                 },
             )
 
-        # Mutating actions (click, double_click, drag, type_text, key, scroll, wait)
+        # Mutating actions (click, double_click, triple_click, clear_and_type, drag, type_text, key, scroll, wait)
         try:
             if self.mode == "x11":
                 cmd = build_x11_command(
@@ -515,8 +720,11 @@ class UnifiedGuiTool:
                 )
                 metadata: dict[str, object] = {"mode": "x11", "action": action, "command": cmd}
                 label = "x11"
+                res = await env.exec(cmd, timeout_sec=15)
+                action_failed = res.exit_code != 0 or bool(getattr(res, "timed_out", False))
+                action_out = f"[{label} {action} exit={res.exit_code}] {res.stdout or res.stderr}".strip()
             else:
-                body = build_http_action_payload(
+                payloads = build_http_action_sequence(
                     action,
                     width=self.width,
                     height=self.height,
@@ -531,37 +739,47 @@ class UnifiedGuiTool:
                     crop_box=norm_crop,
                     wait_sec=wait_sec,
                 )
-                encoded = json.dumps(body, ensure_ascii=False)
-                cmd = (
-                    "curl -sS -w '\\n__HTTP_STATUS__:%{http_code}' -X POST "
-                    '-H "Authorization: Bearer $(cat /app/.gui_token)" '
-                    f'-H "Content-Type: application/json" --data-binary {shlex.quote(encoded)} '
-                    "http://gui.local:8000/v1/action"
-                )
-                metadata = {"mode": "http", "action": action, "payload": body}
+                metadata = {"mode": "http", "action": action}
+                if len(payloads) == 1:
+                    metadata["payload"] = payloads[0]
+                else:
+                    metadata["payloads"] = payloads
                 label = "http_gui"
+                action_failed = False
+                last_exit = 0
+                http_status_part = ""
+                body_out = ""
+                err_text = ""
+                for step_idx, body in enumerate(payloads):
+                    if step_idx > 0:
+                        await asyncio.sleep(0.04)
+                    step_res = await env.exec(_build_http_curl_cmd(body), timeout_sec=15)
+                    last_exit = step_res.exit_code
+                    raw_stdout = step_res.stdout or ""
+                    err_text = step_res.stderr or ""
+                    body_out = raw_stdout
+                    http_status_part = ""
+                    step_failed = step_res.exit_code != 0 or bool(getattr(step_res, "timed_out", False))
+                    m = _HTTP_STATUS_MARKER_RE.search(raw_stdout)
+                    if m:
+                        http_code = int(m.group(1))
+                        metadata["http_status"] = http_code
+                        body_out = raw_stdout[: m.start()].strip()
+                        http_status_part = f" http={http_code}"
+                        if http_code == 0 or http_code >= 400:
+                            step_failed = True
+                    if _is_soft_http_error(body_out):
+                        step_failed = True
+                    if step_failed:
+                        action_failed = True
+                        break
+                action_out = f"[{label} {action} exit={last_exit}{http_status_part}] {body_out or err_text}".strip()
         except ValueError as exc:
             return ToolResult(
                 output=f"[gui {self.mode} {action}] invalid arguments: {exc}",
                 is_error=True,
                 metadata={"mode": self.mode, "action": action},
             )
-
-        res = await env.exec(cmd, timeout_sec=15)
-        raw_stdout = res.stdout or ""
-        action_failed = res.exit_code != 0
-        body_out = raw_stdout
-        http_status_part = ""
-        if self.mode == "http":
-            m = _HTTP_STATUS_MARKER_RE.search(raw_stdout)
-            if m:
-                http_code = int(m.group(1))
-                metadata["http_status"] = http_code
-                body_out = raw_stdout[: m.start()].strip()
-                http_status_part = f" http={http_code}"
-                if http_code == 0 or http_code >= 400:
-                    action_failed = True
-        action_out = f"[{label} {action} exit={res.exit_code}{http_status_part}] {body_out or res.stderr}".strip()
 
         if self.post_action_delay_sec > 0:
             await asyncio.sleep(self.post_action_delay_sec)
@@ -625,9 +843,15 @@ class UnifiedGuiTool:
                     metadata["loop_steps_ago"] = None
                     metadata["oscillation_count"] = self._oscillation_count
                     if self._unchanged_streak >= 2:
+                        crop_hint = ""
+                        if x_norm is not None and y_norm is not None:
+                            tx, ty = norm_to_screen_px(x_norm, y_norm, self.width, self.height, norm_crop)
+                            suggested_crop = _derive_zoom_crop_box_from_px(tx, ty, self.width, self.height)
+                            metadata["suggested_zoom_crop_box"] = suggested_crop
+                            crop_hint = f" with crop_box={list(suggested_crop)}"
                         out_text += (
                             f" | WARN: screen unchanged x{self._unchanged_streak} ({diff_pct:.2f}%) — "
-                            "strongly recommend action='zoom' around target or trying Tab/Escape."
+                            f"strongly recommend action='zoom'{crop_hint} around target or trying Tab/Escape."
                         )
                     else:
                         out_text += (

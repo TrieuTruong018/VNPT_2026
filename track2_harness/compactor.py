@@ -253,10 +253,10 @@ class ContextCompactor:
     def __init__(
         self,
         *,
-        keep_recent_tools: int = 4,
-        max_old_chars: int = 1_500,
+        keep_recent_tools: int = 3,
+        max_old_chars: int = 900,
         keep_recent_images: int = 3,
-        summarize_threshold_tokens: int = 36_000,
+        summarize_threshold_tokens: int = 22_000,
     ) -> None:
         self.keep_recent_tools = keep_recent_tools
         self.max_old_chars = max_old_chars

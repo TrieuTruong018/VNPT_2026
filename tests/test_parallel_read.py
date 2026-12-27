@@ -866,15 +866,16 @@ def test_inspect_image_guards_text_dedup_zoom_and_burst_cap():
                 return ToolResult(output="temporary failure", is_error=True)
             return ToolResult(output=f"ok:{p}:p{pg}")
 
-        # Turn 1: 1 text file (blocked), 4 unique images (executed), 1 duplicate in same turn (dedup), 2 overflow (deferred)
+        # Turn 1: text/docx files (blocked), 4 unique images (executed), 1 duplicate in same turn (dedup), 1 overflow (deferred)
         turn1 = [
             ToolCallItem("t0", "inspect_image", {"path": "/app/notes.txt"}, 0),
-            ToolCallItem("t1", "inspect_image", {"path": "/app/a.png", "page": 1}, 1),
-            ToolCallItem("t2", "inspect_image", {"path": "/app/a.png", "page": 1}, 2),  # same-turn dup
-            ToolCallItem("t3", "inspect_image", {"path": "/app/b.pdf", "page": 1}, 3),
-            ToolCallItem("t4", "inspect_image", {"path": "/app/c.pdf", "page": 1}, 4),
-            ToolCallItem("t5", "inspect_image", {"path": "/app/transient_err.png", "page": 1}, 5),
-            ToolCallItem("t6", "inspect_image", {"path": "/app/d.png", "page": 1}, 6),  # 5th new -> deferred
+            ToolCallItem("t0b", "inspect_image", {"path": "/app/hop_dong.docx"}, 1),
+            ToolCallItem("t1", "inspect_image", {"path": "/app/a.png", "page": 1}, 2),
+            ToolCallItem("t2", "inspect_image", {"path": "/app/a.png", "page": 1}, 3),  # same-turn dup
+            ToolCallItem("t3", "inspect_image", {"path": "/app/b.pdf", "page": 1}, 4),
+            ToolCallItem("t4", "inspect_image", {"path": "/app/c.pdf", "page": 1}, 5),
+            ToolCallItem("t5", "inspect_image", {"path": "/app/transient_err.png", "page": 1}, 6),
+            ToolCallItem("t6", "inspect_image", {"path": "/app/d.png", "page": 1}, 7),  # 5th new -> deferred
         ]
         out1 = await execute_tool_calls_batch(
             turn1,
@@ -884,12 +885,13 @@ def test_inspect_image_guards_text_dedup_zoom_and_burst_cap():
             seen_image_keys=seen,
             max_images_per_turn=4,
         )
-        assert len(out1.results) == 7
+        assert len(out1.results) == 8
         assert out1.results[0].is_error and out1.results[0].metadata.get("blocked_text_image") is True
-        assert out1.results[1].output == "ok:/app/a.png:p1"
-        assert out1.results[2].metadata.get("dedup_inspect_image") is True
-        assert out1.results[6].metadata.get("deferred_image_burst") is True
-        assert out1.stats.blocked_text_image_calls == 1
+        assert out1.results[1].is_error and out1.results[1].metadata.get("blocked_text_image") is True
+        assert out1.results[2].output == "ok:/app/a.png:p1"
+        assert out1.results[3].metadata.get("dedup_inspect_image") is True
+        assert out1.results[7].metadata.get("deferred_image_burst") is True
+        assert out1.stats.blocked_text_image_calls == 2
         assert out1.stats.dedup_image_calls == 1
         assert out1.stats.deferred_image_calls == 1
         assert len(executed) == 4

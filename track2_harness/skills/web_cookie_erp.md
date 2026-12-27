@@ -1,57 +1,47 @@
-# Skill: `web_cookie_erp` — Cookie & HTML
+# Skill: `web_cookie_erp` — Cookie & Phân Trang
 
-Offline (cấm `pip install`/`apt-get`): stdlib, không in HTML thô.
+Offline (cấm `pip install`/`apt-get`): stdlib, kèm `Cookie` cho HTML & `/assets/app.js`.
 
 ```python
 from html.parser import HTMLParser
-from urllib import parse, request
-
-CK = open("/app/.session", encoding="utf-8").read().strip()
-BASE = "http://shop.local:8080"  # mail.local / erp.local
-
+from urllib import parse as up, request as rq
+H, BASE = {"Cookie": open("/app/.session").read().strip()}, "http://shop.local:8080"
 def get_html(p):
-    with request.urlopen(request.Request(BASE + p, headers={"Cookie": CK}), timeout=15) as r:
-        return r.read().decode("utf-8", "replace")
-
-def post_form(p, data):
-    h = {"Cookie": CK, "Content-Type": "application/x-www-form-urlencoded"}
-    with request.urlopen(request.Request(BASE + p, parse.urlencode(data).encode(), h, method="POST"), timeout=15) as r:
-        return r.status
-
+  return rq.urlopen(rq.Request(p if p.startswith("http") else BASE+p, headers=H), timeout=15).read().decode("utf-8","replace")
+def post_form(p, d):
+  return rq.urlopen(rq.Request(BASE+p, up.urlencode(d).encode(), H, method="POST"), timeout=15).status
 class PageParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.headers, self.rows, self.links, self.forms = [], [], [], []
-        self._th = False; self._r = self._c = None; self._tg = []
-    def handle_starttag(self, t, a):
-        d = dict(a)
-        if t == "a" and d.get("href"): self.links.append(d["href"])
-        elif t == "form": self.forms.append((d.get("method", "GET").upper(), d.get("action", "")))
-        elif t == "thead": self._th = True
-        elif t == "tr": self._r, self._tg = [], []
-        elif t in ("td", "th") and self._r is not None:
-            self._c = []; self._tg.append((t, d.get("scope", "").lower()))
-    def handle_data(self, d):
-        if self._c is not None: self._c.append(d)
-    def handle_endtag(self, t):
-        if t == "thead": self._th = False
-        elif t in ("td", "th") and self._c is not None:
-            self._r.append(" ".join("".join(self._c).split())); self._c = None
-        elif t == "tr" and self._r:
-            (self.headers if self._th or all(tg == "th" and sc != "row" for tg, sc in self._tg) else self.rows).append(self._r)
-            self._r = None
-
+  def __init__(self):
+    super().__init__()
+    self.headers, self.rows, self.links, self.forms, self.next_link = [], [], [], [], None
+    self._th = False; self._r = self._c = self._a = None; self._tg = []
+  def handle_starttag(self, t, a):
+    d = dict(a)
+    if t=="a" and d.get("href"): self.links.append(d["href"]); self._a = [d["href"],""]
+    elif t=="form": self.forms.append((d.get("method","GET").upper(), d.get("action","")))
+    elif t=="thead": self._th = True
+    elif t=="tr": self._r, self._tg = [], []
+    elif t in ("td","th") and self._r is not None: self._c = []; self._tg.append((t, d.get("scope","").lower()))
+  def handle_data(self, d):
+    if self._c is not None: self._c.append(d)
+    if self._a: self._a[1] += d
+  def handle_endtag(self, t):
+    if t=="a" and self._a:
+      if any(k in self._a[1].lower() for k in ("next","tiếp","»")): self.next_link = self._a[0]
+      self._a = None
+    elif t=="thead": self._th = False
+    elif t in ("td","th") and self._c is not None: self._r.append(" ".join("".join(self._c).split())); self._c = None
+    elif t=="tr" and self._r:
+      (self.headers if self._th or all(g=="th" and s!="row" for g,s in self._tg) else self.rows).append(self._r); self._r = None
 def crawl_unique(tpl, key_col=0, max_pages=50):
-    seen_ids, out = set(), []
-    for p in range(1, max_pages + 1):
-        pp, add = PageParser(), 0; pp.feed(get_html(tpl.format(page=p)))
-        for row in pp.rows:
-            k = row[key_col] if len(row) > key_col else ""
-            if not k or k in seen_ids: continue
-            seen_ids.add(k); out.append(row); add += 1
-        if not add: break
-    return out
+  seen, vis, out, cur, p = set(), set(), [], tpl.format(page=1) if "{page}" in tpl else tpl, 1
+  while cur and cur not in vis and p <= max_pages:
+    vis.add(cur); pp, add = PageParser(), 0; pp.feed(get_html(cur))
+    for r in pp.rows:
+      if len(r)>key_col and r[key_col] and r[key_col] not in seen: seen.add(r[key_col]); out.append(r); add += 1
+    cur = up.urljoin(cur, pp.next_link) if pp.next_link else (tpl.format(page=p+1) if "{page}" in tpl and add else None); p += 1
+  return out
 ```
 
-1. Đọc HTML trước lấy `pp.links`/`pp.forms` & đối chiếu tổng bản ghi giao diện khớp 100% `len(rows)`; thiếu trường trả `KHONG_DU_DU_LIEU` (không bịa).
-2. Gom `GET` 1 script; tách `POST` (cấm re-POST `g=0`, read-only cấm `POST`); mail giữ `in_reply_to`/`Re:`.
+1. Tải `/assets/app.js` kèm `Cookie`, regex `(/api/[^"']+)` moi URL; cấm đoán.
+2. JSON (`total`/`nextOffset`), HTML (`Next`), khớp 100%; thiếu `KHONG_DU_DU_LIEU`; `/tmp/work_notes.json`; `in_reply_to`; `g=0`.

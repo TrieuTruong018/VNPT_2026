@@ -16,11 +16,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+import openai
+
 from track2_harness.compactor import ContextCompactor
 from track2_harness.llm_client import (
     VNPTLLMClient,
     VNPTModelRegistry,
     get_shared_vpro_pacer,
+    get_shared_vswift_pacer,
     parse_vnpt_models,
 )
 from track2_harness.prompts import BASE_SYSTEM_PROMPT, build_initial_user_prompt
@@ -34,6 +37,12 @@ from track2_harness.protocols import (
 )
 from track2_harness.tools.bootstrap import Bootstrapper
 from track2_harness.tools.gui import GUI_ACTION_SPEC, UnifiedGuiTool
+from track2_harness.tools.parallel import (
+    ToolCallItem,
+    execute_tool_calls_batch,
+    resolve_max_concurrency,
+    resolve_parallel_read_flag,
+)
 from track2_harness.tools.shell import RUN_SHELL_SPEC, ShellTool
 from track2_harness.tools.skills import SkillStore, build_load_skill_spec
 from track2_harness.tools.verifier import FINISH_TASK_SPEC, OutputVerifier
@@ -138,6 +147,23 @@ _HTTP_MUTATION_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+_HTTP_ERROR_OUT_RE = re.compile(
+    r"\bHTTP(?:/[\d.]+|\s+Error)?\s+[45]\d\d\b|\"ok\"\s*:\s*false|\bSTATUS\s+[45]\d\d\b|\bhttp=[45]\d\d\b",
+    re.IGNORECASE,
+)
+_SHELL_STALL_RE = re.compile(
+    r"\bHTTP(?:/[\d.]+|\s+Error)?\s+404\b"
+    r"|Không tìm thấy"
+    r"|Không có tài nguyên"
+    r"|['\"]status['\"]\s*:\s*404\b"
+    r"|curl:\s*\(52\)"
+    r"|Empty reply from server"
+    r"|Could not resolve host",
+    re.IGNORECASE,
+)
+_FAST_GUI_ACTIONS = frozenset({"scroll", "key", "type_text", "wait"})
+
+
 def _is_external_http_mutation(command: str) -> bool:
     """Return True if `command` issues an HTTP write/mutation to a non-GUI `*.local` service."""
     if not command:
@@ -149,6 +175,35 @@ def _is_external_http_mutation(command: str) -> bool:
     return any(pat.search(command) for pat in _HTTP_MUTATION_PATTERNS)
 
 
+def _is_empty_shell_output(output: str) -> bool:
+    """Return True when `run_shell` returned `(no output)` (with or without exit header)."""
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    if not lines:
+        return True
+    if lines[-1] != "(no output)":
+        return False
+    return len(lines) == 1 or (len(lines) == 2 and lines[0].startswith("[exit_code="))
+
+
+def _detect_shell_stall(
+    command: str,
+    output: str,
+    prev_no_output_prefix: str | None = None,
+) -> tuple[bool, str | None]:
+    """Detect blind-probing / stalled `run_shell` results (404, curl 52, repeated empty output).
+
+    Returns `(is_stall, next_no_output_prefix)`.
+    """
+    if _SHELL_STALL_RE.search(output):
+        return True, None
+    if _is_empty_shell_output(output):
+        prefix = command.strip()[:60]
+        if prefix and prev_no_output_prefix is not None and prefix == prev_no_output_prefix:
+            return True, prefix
+        return False, prefix or None
+    return False, None
+
+
 def select_turn_tier(
     *,
     step: int,
@@ -157,6 +212,7 @@ def select_turn_tier(
     last_finish_rejected: bool,
     gui_stuck_or_loop: bool,
     last_turn_had_gui_screenshot: bool,
+    last_gui_action: str | None = None,
 ) -> tuple[ModelTier, str | None]:
     """Deterministic selective routing across `v-pro` and `v-swift`."""
     if step == 1:
@@ -169,7 +225,10 @@ def select_turn_tier(
     ):
         return ("pro", "medium")
     if last_turn_had_gui_screenshot:
-        return ("pro", "low")
+        norm_action = last_gui_action.strip().lower() if isinstance(last_gui_action, str) else ""
+        if norm_action in _FAST_GUI_ACTIONS:
+            return ("swift", None)
+        return ("pro", None)
     return ("swift", None)
 
 
@@ -263,12 +322,14 @@ class VNPTAgent(BaseAgent):
         base_url: str | None = None,
         *,
         llm_client: Any | None = None,
-        max_steps: int = 56,
+        max_steps: int = 64,
         time_budget_sec: float = 550.0,
         token_budget_per_task: int = 700_000,
         max_finish_rejections: int = 3,
         enable_pre_commit_hold: bool = True,
         enable_pre_finish_audit: bool = True,
+        enable_parallel_read_tools: bool | None = None,
+        parallel_read_max_concurrency: int | None = None,
         bootstrapper: Any | None = None,
         shell_tool: Any | None = None,
         vision_tool: Any | None = None,
@@ -292,6 +353,8 @@ class VNPTAgent(BaseAgent):
         self.max_finish_rejections = max(1, int(max_finish_rejections))
         self.enable_pre_commit_hold = bool(enable_pre_commit_hold)
         self.enable_pre_finish_audit = bool(enable_pre_finish_audit)
+        self.enable_parallel_read_tools = resolve_parallel_read_flag(enable_parallel_read_tools)
+        self.parallel_read_max_concurrency = resolve_max_concurrency(parallel_read_max_concurrency)
         self._bootstrapper = bootstrapper
         self._shell_tool = shell_tool
         self._vision_tool = vision_tool
@@ -354,6 +417,7 @@ class VNPTAgent(BaseAgent):
             base_url=base_url,
             registry=reg,
             pacer=get_shared_vpro_pacer(),
+            swift_pacer=get_shared_vswift_pacer(),
         )
         return client, reg
 
@@ -391,6 +455,9 @@ class VNPTAgent(BaseAgent):
         pre_commit_hold_used = False
         pre_finish_audit_used = False
         wrapup_nudge_sent = False
+        parallel_read_batches = 0
+        parallel_read_calls = 0
+        sequential_tool_calls = 0
         model_tier_counts: dict[str, int] = {"flash": 0, "swift": 0, "pro": 0}
         propagating_exc = False
 
@@ -477,9 +544,17 @@ class VNPTAgent(BaseAgent):
             consecutive_errors = 0
             repeated_call_streak = 0
             last_call_sig: str | None = None
+            repeated_turn_streak = 0
+            last_turn_sig: tuple[str, ...] | None = None
+            dedup_repeat_streak = 0
+            shell_fail_streak = 0
+            last_no_output_prefix: str | None = None
             last_finish_rejected = False
             gui_stuck_or_loop = False
             last_turn_had_gui_screenshot = False
+            last_gui_action: str | None = None
+            executed_mutations: list[str] = []
+            executed_mutations_total = 0
             empty_nudges = 0
             force_pro_next = False
             sticky_pro_turns_left = 0
@@ -488,7 +563,7 @@ class VNPTAgent(BaseAgent):
 
             for step in range(1, self.max_steps + 1):
                 remaining = deadline - time.monotonic()
-                if remaining <= 10.0:
+                if remaining <= 15.0:
                     stop_reason = "time_budget"
                     break
                 if (total_prompt_tokens + total_completion_tokens) >= self.token_budget_per_task:
@@ -502,13 +577,23 @@ class VNPTAgent(BaseAgent):
                     last_msg_count=last_msg_count,
                 )
 
+                remaining = deadline - time.monotonic()
+                if remaining <= 15.0:
+                    stop_reason = "time_budget"
+                    break
+
                 tier, effort = select_turn_tier(
                     step=step,
                     consecutive_errors=consecutive_errors,
-                    repeated_call_streak=repeated_call_streak,
+                    repeated_call_streak=max(
+                        repeated_call_streak,
+                        repeated_turn_streak,
+                        dedup_repeat_streak,
+                    ),
                     last_finish_rejected=last_finish_rejected,
                     gui_stuck_or_loop=gui_stuck_or_loop,
                     last_turn_had_gui_screenshot=last_turn_had_gui_screenshot,
+                    last_gui_action=last_gui_action,
                 )
                 active_sticky_mode: str | None = None
                 if sticky_pro_turns_left > 0:
@@ -524,19 +609,25 @@ class VNPTAgent(BaseAgent):
 
                 tool_choice = next_tool_choice
                 next_tool_choice = "auto"
-                llm_timeout = min(90.0, max(5.0, remaining - 5.0))
+                llm_timeout = min(60.0, max(5.0, remaining - 5.0))
 
-                # Let exhausted INFRA_ERRORS bubble out of run() after finally flushes state
-                resp = await llm.chat_completion(
-                    tier,
-                    messages,
-                    tools=openai_tools,
-                    tool_choice=tool_choice,
-                    enable_thinking=False,
-                    reasoning_effort=effort,
-                    timeout_sec=llm_timeout,
-                    deadline_ts=deadline - 5.0,
-                )
+                # Let exhausted INFRA_ERRORS (and mid-run timeouts > 15s left) bubble honestly
+                try:
+                    resp = await llm.chat_completion(
+                        tier,
+                        messages,
+                        tools=openai_tools,
+                        tool_choice=tool_choice,
+                        enable_thinking=False,
+                        reasoning_effort=effort,
+                        timeout_sec=llm_timeout,
+                        deadline_ts=deadline - 5.0,
+                    )
+                except (openai.APITimeoutError, TimeoutError):
+                    if (deadline - time.monotonic()) <= 15.0:
+                        stop_reason = "time_budget"
+                        break
+                    raise
                 steps_executed = step
                 model_tier_counts[tier] = model_tier_counts.get(tier, 0) + 1
 
@@ -712,7 +803,7 @@ class VNPTAgent(BaseAgent):
                     )
                     continue
 
-                # Execute tool calls sequentially in emitted order
+                # Execute tool calls (concurrently for contiguous read-only runs when enabled)
                 turn_had_error = False
                 turn_images: list[tuple[str, ImagePayload]] = []
                 openai_tool_calls = []
@@ -723,11 +814,20 @@ class VNPTAgent(BaseAgent):
                 last_finish_rejected = False
                 gui_stuck_or_loop = False
                 last_turn_had_gui_screenshot = False
+                last_gui_action = None
                 pre_commit_held_this_turn = False
+                pre_finish_held_this_turn = False
+                turn_call_sigs: list[str] = []
+                turn_had_dedup = False
+                turn_ran_shell = False
+                turn_had_shell_stall = False
+                ran_shell_indices: set[int] = set()
+                turn_items: list[ToolCallItem] = []
 
-                for cid, fname, rargs, adict, _perr in parsed_calls:
+                for idx, (cid, fname, rargs, adict, _perr) in enumerate(parsed_calls):
                     args = adict or {}
                     call_sig = f"{fname}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+                    turn_call_sigs.append(call_sig)
                     if call_sig == last_call_sig:
                         repeated_call_streak += 1
                     else:
@@ -748,17 +848,24 @@ class VNPTAgent(BaseAgent):
                             "arguments": args,
                         }
                     )
+                    turn_items.append(
+                        ToolCallItem(call_id=cid, name=fname, arguments=args, index=idx)
+                    )
 
+                async def _execute_one_tool(item: ToolCallItem) -> ToolResult:
+                    nonlocal finished, finish_rejections, last_finish_rejected
+                    nonlocal gui_stuck_or_loop, last_turn_had_gui_screenshot, last_gui_action
+                    nonlocal pre_commit_hold_used, pre_commit_held_this_turn
+                    nonlocal pre_finish_audit_used, pre_finish_held_this_turn
+                    nonlocal sticky_pro_turns_left, sticky_pro_mode
+
+                    fname = item.name
+                    args = item.arguments
                     if finished:
-                        res = ToolResult(
+                        return ToolResult(
                             output="Skipped: task already finished after passing finish_task.",
                             is_error=False,
                         )
-                        tool_messages.append(
-                            {"role": "tool", "tool_call_id": cid, "content": res.output}
-                        )
-                        obs_results.append({"source_call_id": cid, "content": res.output})
-                        continue
 
                     try:
                         if fname == "run_shell":
@@ -803,9 +910,7 @@ class VNPTAgent(BaseAgent):
                                     cmd_str,
                                     timeout_sec=clamped_to,
                                 )
-                                if active_sticky_mode == "pre_commit" and _is_external_http_mutation(cmd_str):
-                                    sticky_pro_turns_left = 0
-                                    sticky_pro_mode = None
+                                ran_shell_indices.add(item.index)
                         elif fname == "inspect_image":
                             res = await _call_vision_inspect(vision_tool, env, args)
                         elif fname == "gui_action":
@@ -843,6 +948,7 @@ class VNPTAgent(BaseAgent):
                                     gui_stuck_or_loop = True
                                 if res.images:
                                     last_turn_had_gui_screenshot = True
+                                    last_gui_action = str(args.get("action", "")).strip().lower() or None
                         elif fname == "load_skill":
                             res = skill_store.load_skill(str(args.get("name", "")))
                         elif fname == "finish_task":
@@ -854,6 +960,12 @@ class VNPTAgent(BaseAgent):
                                     ),
                                     is_error=False,
                                     metadata={"pre_commit_hold": True},
+                                )
+                            elif pre_finish_held_this_turn:
+                                res = ToolResult(
+                                    output="[PRE-FINISH AUDIT] Pending senior audit before finishing.",
+                                    is_error=False,
+                                    metadata={"pre_finish_audit": True},
                                 )
                             elif turn_had_error:
                                 res = ToolResult(
@@ -878,23 +990,46 @@ class VNPTAgent(BaseAgent):
                                         and not pre_finish_audit_used
                                         and tier != "pro"
                                         and step >= 4
-                                        and remaining_sec > 75.0
+                                        and remaining_sec > 120.0
                                         and remaining_steps >= 2
                                         and total_tokens_now < int(self.token_budget_per_task * 0.90)
                                     ):
                                         pre_finish_audit_used = True
-                                        sticky_pro_turns_left = 2
+                                        pre_finish_held_this_turn = True
+                                        sticky_pro_turns_left = 3
                                         sticky_pro_mode = "pre_finish"
+                                        if executed_mutations_total == 0:
+                                            mutation_audit_note = (
+                                                "\n[EXTERNAL MUTATIONS RECORDED: 0] No external HTTP "
+                                                "POST/PUT/PATCH/DELETE mutation has succeeded yet — "
+                                                "verify whether the task requires an external "
+                                                "POST/submit/reply/close action before finishing."
+                                            )
+                                        else:
+                                            recent_muts = "; ".join(
+                                                f"({i}) {m}"
+                                                for i, m in enumerate(executed_mutations, start=1)
+                                            )
+                                            mutation_audit_note = (
+                                                f"\n[EXTERNAL MUTATIONS RECORDED: {executed_mutations_total} succeeded] "
+                                                f"Recent: {recent_muts}. "
+                                                "DO NOT duplicate or re-POST already-succeeded records "
+                                                "(duplicate submission risks g=0); only fix missing "
+                                                "items or local /app/output/ files."
+                                            )
                                         res = ToolResult(
                                             output=(
-                                                f"{res.output}\n\n[PRE-FINISH AUDIT] Basic checks "
-                                                "passed on v-swift. Next turns are routed to v-pro "
-                                                "(medium) for a semantic audit (up to 2 turns): "
-                                                "cross-check every required number, rule, constraint, "
-                                                "and external state against the task instruction. "
-                                                "Call `finish_task` immediately if everything is "
-                                                "accurate, or fix any discrepancy yourself and call "
-                                                "`finish_task` to finalize."
+                                                f"{res.output}\n\n[PRE-FINISH AUDIT] Basic checks passed "
+                                                "on v-swift. Next turns (up to 3) are routed to v-pro "
+                                                "(medium) — YOU own the full audit-fix-finish cycle "
+                                                "(do NOT leave edits for later turns): if every number, "
+                                                "rule, format, and external state is already verified, "
+                                                "call `finish_task` immediately. Otherwise, run ONE "
+                                                "Python verification script checking ALL required "
+                                                "questions/fields/constraints against the task rules, "
+                                                "overwrite /app/output/ directly with the corrected "
+                                                "result, and call `finish_task` yourself."
+                                                f"{mutation_audit_note}"
                                             ),
                                             is_error=False,
                                             metadata={**(res.metadata or {}), "pre_finish_audit": True},
@@ -916,29 +1051,122 @@ class VNPTAgent(BaseAgent):
                             output=f"Invalid arguments for {fname}: {exc}",
                             is_error=True,
                         )
+                    return res
+
+                def _record_tool_result(item: ToolCallItem, res: ToolResult) -> None:
+                    nonlocal turn_had_error, turn_ran_shell, turn_had_dedup
+                    nonlocal turn_had_shell_stall, last_no_output_prefix
+                    nonlocal executed_mutations_total, executed_mutations
+                    nonlocal sticky_pro_turns_left, sticky_pro_mode
+
+                    if item.index in ran_shell_indices:
+                        cmd_str = str(item.arguments.get("command", ""))
+                        turn_ran_shell = True
+                        if (
+                            isinstance(res.metadata, dict)
+                            and res.metadata.get("dedup_of_call") is not None
+                        ):
+                            turn_had_dedup = True
+                        is_stall, last_no_output_prefix = _detect_shell_stall(
+                            cmd_str,
+                            res.output or "",
+                            last_no_output_prefix,
+                        )
+                        if is_stall:
+                            turn_had_shell_stall = True
+                        mutation_succeeded = (
+                            _is_external_http_mutation(cmd_str)
+                            and not res.is_error
+                            and not _HTTP_ERROR_OUT_RE.search(res.output or "")
+                        )
+                        if mutation_succeeded:
+                            executed_mutations_total += 1
+                            mut_summary = " ".join(cmd_str.split())
+                            if len(mut_summary) > 120:
+                                mut_summary = mut_summary[:117] + "..."
+                            if mut_summary and mut_summary not in executed_mutations:
+                                executed_mutations.append(mut_summary)
+                                if len(executed_mutations) > 10:
+                                    executed_mutations = executed_mutations[-10:]
+                        if active_sticky_mode == "pre_commit" and mutation_succeeded:
+                            sticky_pro_turns_left = 0
+                            sticky_pro_mode = None
 
                     if res.is_error:
                         turn_had_error = True
                     for img in res.images:
-                        label = f"{fname}: {img.source_ref}" if img.source_ref else fname
+                        label = f"{item.name}: {img.source_ref}" if img.source_ref else item.name
                         turn_images.append((label, img))
 
                     tool_messages.append(
-                        {"role": "tool", "tool_call_id": cid, "content": res.output}
+                        {"role": "tool", "tool_call_id": item.call_id, "content": res.output}
                     )
-                    obs_results.append({"source_call_id": cid, "content": res.output})
+                    obs_results.append({"source_call_id": item.call_id, "content": res.output})
+
+                batch_outcome = await execute_tool_calls_batch(
+                    turn_items,
+                    _execute_one_tool,
+                    enabled=self.enable_parallel_read_tools,
+                    max_concurrency=self.parallel_read_max_concurrency,
+                    on_result=_record_tool_result,
+                )
+                parallel_read_batches += batch_outcome.stats.parallel_batches
+                parallel_read_calls += batch_outcome.stats.parallel_calls
+                sequential_tool_calls += batch_outcome.stats.sequential_calls
+
+                turn_sig = tuple(turn_call_sigs)
+                if turn_sig and turn_sig == last_turn_sig:
+                    repeated_turn_streak += 1
+                else:
+                    repeated_turn_streak = 0
+                    last_turn_sig = turn_sig if turn_sig else None
+
+                dedup_repeat_streak = dedup_repeat_streak + 1 if turn_had_dedup else 0
+
+                if turn_had_shell_stall:
+                    shell_fail_streak += 1
+                elif turn_ran_shell:
+                    shell_fail_streak = 0
 
                 if (
-                    sticky_pro_turns_left == 1
-                    and sticky_pro_mode == "pre_commit"
+                    turn_had_shell_stall
+                    and shell_fail_streak >= 3
                     and not finished
                     and tool_messages
                 ):
-                    final_turn_note = (
-                        "\n[PRE-COMMIT FINAL TURN] Review complete — verify exact "
-                        "string/date/field formats from the task instruction and execute "
-                        "the mutation in this turn (or skip if not needed)."
+                    force_pro_next = True
+                    strategy_note = (
+                        "\n[STRATEGY SWITCH] Repeated shell stall/blind-probing detected "
+                        f"(streak={shell_fail_streak}). Stop repeating blind probes or "
+                        "empty commands — inspect actual HTML `<form>`/`<a href>` endpoints, "
+                        "read saved output files, or switch to `gui_action` if available."
                     )
+                    tool_messages[-1]["content"] = (
+                        str(tool_messages[-1].get("content", "")) + strategy_note
+                    )
+                    if obs_results:
+                        obs_results[-1]["content"] = (
+                            str(obs_results[-1].get("content", "")) + strategy_note
+                        )
+
+                if (
+                    sticky_pro_turns_left == 1
+                    and sticky_pro_mode in ("pre_commit", "pre_finish")
+                    and not finished
+                    and tool_messages
+                ):
+                    if sticky_pro_mode == "pre_commit":
+                        final_turn_note = (
+                            "\n[PRE-COMMIT FINAL TURN] Review complete — verify exact "
+                            "string/date/field formats from the task instruction and execute "
+                            "the mutation in this turn (or skip if not needed)."
+                        )
+                    else:
+                        final_turn_note = (
+                            "\n[PRE-FINISH FINAL TURN] Audit complete — write any remaining "
+                            "fixes to /app/output/ (or execute final required actions) and "
+                            "call `finish_task` in this turn."
+                        )
                     tool_messages[-1]["content"] = (
                         str(tool_messages[-1].get("content", "")) + final_turn_note
                     )
@@ -982,9 +1210,9 @@ class VNPTAgent(BaseAgent):
                     total_tokens_now = total_prompt_tokens + total_completion_tokens
                     steps_left = self.max_steps - step
                     if (
-                        steps_left <= 4
-                        or elapsed_sec >= (self.time_budget_sec - 70.0)
-                        or total_tokens_now >= int(self.token_budget_per_task * 0.85)
+                        steps_left <= 6
+                        or elapsed_sec >= (self.time_budget_sec - 120.0)
+                        or total_tokens_now >= int(self.token_budget_per_task * 0.80)
                     ):
                         wrapup_nudge_sent = True
                         nudge_text = (
@@ -1041,6 +1269,9 @@ class VNPTAgent(BaseAgent):
                 "pre_commit_hold_used": pre_commit_hold_used,
                 "pre_finish_audit_used": pre_finish_audit_used,
                 "wrapup_nudge_sent": wrapup_nudge_sent,
+                "parallel_read_batches": parallel_read_batches,
+                "parallel_read_calls": parallel_read_calls,
+                "sequential_tool_calls": sequential_tool_calls,
             }
             if context is not None:
                 if hasattr(context, "n_input_tokens"):

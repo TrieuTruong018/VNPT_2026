@@ -3,7 +3,7 @@
 Áp dụng cho mọi nhiệm vụ đối chiếu quy chế (hoàn tiền, mã giảm giá, công tác phí, nghỉ phép, công nợ, duyệt phiếu chi, xếp lịch) trước khi mutate bất kỳ bản ghi nào.
 
 ## Quy trình 4 bước `Code-as-Auditor`
-1. **Đọc đủ nguồn luật & bằng chứng:** Gom toàn bộ quy chế PDF/TXT, email (`mail.local`), bảng tính và ảnh chứng từ (kiểm chữ ký/con dấu đỏ bằng `inspect_image`).
+1. **Đọc đủ nguồn luật & bằng chứng:** Gom đọc quy chế PDF/TXT, email (`mail.local`), bảng tính vào **1 script Python** và kiểm ảnh chứng từ/con dấu đỏ bằng `inspect_image` (tách riêng bước ghi/mutate).
 2. **Tách tiêu chí nhị phân `MET` / `NOT MET` (`RubricRefine`):** Mọi bằng chứng thiếu, mờ hoặc chưa xác minh được **BẮT BUỘC** gán `NOT MET` (tuyệt đối không tự nâng thành `MET`). Luôn chạy `assert_compliant` bằng Python trước khi duyệt hoặc ghi output:
 
 ```python

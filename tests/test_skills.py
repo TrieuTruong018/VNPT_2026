@@ -42,16 +42,32 @@ def test_skill_store_lists_all_six_skills_and_rejects_traversal(tmp_path: pathli
     assert spec.name == "load_skill"
     assert spec.parameters["properties"]["name"]["enum"] == EXPECTED_SKILLS
 
-    for bad_name in ("", "README", "../secret", "..\\secret", "sub/skill", r"sub\skill", "nonexistent_skill"):
+    for bad_name in ("", "   ", "README", "../secret", "..\\secret", "sub/skill", r"sub\skill", "nonexistent_skill"):
         res = store.load_skill(bad_name)
         assert res.is_error, f"Expected error for invalid skill name: {bad_name}"
 
-    # Read error (OSError) must return ToolResult(is_error=True) instead of crashing
+    # Symlink / resolved-path escape guard must block paths outside skills_dir
     skills_dir = tmp_path / "skills"
     skills_dir.mkdir()
-    (skills_dir / "demo.md").write_text("# Demo", encoding="utf-8")
+    demo_file = skills_dir / "demo.md"
+    demo_file.write_text("# Demo", encoding="utf-8")
+    outside_file = tmp_path / "outside.md"
+    outside_file.write_text("# Secret", encoding="utf-8")
     custom_store = SkillStore(skills_dir)
 
+    orig_resolve = pathlib.Path.resolve
+
+    def _escaped_resolve(self: pathlib.Path, *args, **kwargs):
+        if self == demo_file:
+            return orig_resolve(outside_file, *args, **kwargs)
+        return orig_resolve(self, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pathlib.Path, "resolve", _escaped_resolve)
+        sym_res = custom_store.load_skill("demo")
+        assert sym_res.is_error and "Invalid skill path" in sym_res.output
+
+    # Read error (OSError) must return ToolResult(is_error=True) instead of crashing
     def _boom(self, *args, **kwargs):
         raise OSError("permission denied")
 
@@ -137,7 +153,7 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     res = SkillStore().load_skill("web_cookie_erp")
     assert not res.is_error
     assert "PageParser" in res.output and "crawl_unique" in res.output
-    assert "seen_ids" in res.output
+    assert "seen_ids" in res.output and "g=0" in res.output
 
     py_blocks = _extract_python_blocks(res.output)
     assert py_blocks
@@ -165,7 +181,7 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     assert parser.headers == [["ID", "Total"]]
     assert parser.rows == [["ORD-01", "100"], ["ORD-02", "200"]]
 
-    # Table without <thead> + repeated header on page 2 + th scope="row" preserved
+    # Table without <thead> + repeated header on page 2 + <th scope="row"> preserved
     pages = {
         "/orders?page=1": (
             '<table><tr><th>ID</th><th>Total</th></tr>'
@@ -184,11 +200,12 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     assert rows == [["ORD-01", "100"], ["ORD-02", "200"], ["ORD-03", "300"]]
 
 
-# 5. Excel inlineStr + GUI + Policy runtime & content regression tests
+# 5. Excel OOXML multi-sheet + inlineStr + GUI + Policy runtime & content regression tests
 def test_excel_libreoffice_reads_inline_shared_and_numeric_cells(tmp_path: pathlib.Path):
     res = SkillStore().load_skill("excel_libreoffice")
     assert not res.is_error
     assert "python3 -m pip install" not in res.output
+    assert "openpyxl" in res.output
     assert "NAME\\?|N/A|NUM!|NULL!" in res.output
 
     py_blocks = _extract_python_blocks(res.output)
@@ -250,6 +267,12 @@ def test_excel_libreoffice_reads_inline_shared_and_numeric_cells(tmp_path: pathl
     with pytest.raises(IndexError):
         read_xlsx_sheet(str(xlsx_path), sheet_index=3)
 
+    # Fallback when workbook.xml / rels are absent
+    minimal_path = tmp_path / "minimal.xlsx"
+    with zipfile.ZipFile(minimal_path, "w") as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", sheet1_xml)
+    assert read_xlsx_sheet(str(minimal_path)) == [["Tab 2 OK"]]
+
 
 def test_gui_and_policy_skills_runtime_and_guardrails():
     gui_text = SkillStore().load_skill("gui_navigation").output
@@ -261,6 +284,7 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     assert "BẮT BUỘC" in gui_text and "bypass" in gui_text
     assert "gỡ khỏi bảng kết quả" in gui_text
     assert "xdotool type" in gui_text
+    assert "clear_and_type" in gui_text and "triple_click" in gui_text
     assert "<12K" in gui_text and "Working Memory" in gui_text
 
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
@@ -299,12 +323,19 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     # Round 2 offline guardrail: explicitly forbid pip install & apt-get
     assert "pip install" in BASE_SYSTEM_PROMPT and "apt-get" in BASE_SYSTEM_PROMPT
     assert "TUYỆT ĐỐI KHÔNG" in BASE_SYSTEM_PROMPT
-    # Round 2 GUI-only guardrail: load gui_navigation when task requires GUI, forbid bypass
+    # Sprint Round 2: batch read/inspect in 1 script, separate write/mutate, g=0 dedup
+    assert "1 script Python" in BASE_SYSTEM_PROMPT and "gom nhiều bước đọc" in BASE_SYSTEM_PROMPT
+    assert "Tách riêng thao tác ghi/mutate" in BASE_SYSTEM_PROMPT
+    assert "g=0" in BASE_SYSTEM_PROMPT and "re-POST" in BASE_SYSTEM_PROMPT
+    # Round 2 GUI-only guardrail: conditional gui_navigation load, forbid bypass, stop loops
     assert "load_skill('gui_navigation')" in BASE_SYSTEM_PROMPT
+    assert "không nạp chỉ vì môi trường có sẵn GUI" in BASE_SYSTEM_PROMPT
     assert "BẮT BUỘC" in BASE_SYSTEM_PROMPT and "bypass" in BASE_SYSTEM_PROMPT
     assert "gỡ khỏi bảng kết quả" in BASE_SYSTEM_PROMPT
-    # Conditional deadline handling rule
+    assert "dừng lặp và đổi chiến lược" in BASE_SYSTEM_PROMPT
+    # Conditional deadline handling rule with output verification
     assert "sắp hết thời gian" in BASE_SYSTEM_PROMPT and "deadline" in BASE_SYSTEM_PROMPT
+    assert "kiểm tra định dạng" in BASE_SYSTEM_PROMPT
     assert "policy.pdf" in prompt
     for name in EXPECTED_SKILLS:
         assert name in prompt

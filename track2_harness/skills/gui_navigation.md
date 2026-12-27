@@ -18,5 +18,5 @@ Quy định Vòng 2: mọi task GUI **BẮT BUỘC** thao tác qua màn hình b�
 Vòng lặp thao tác, chống kẹt & kỷ luật Working Memory `<12K`:
 1. **Orient → Act → Verify:** Chụp `screenshot` → thực hiện `click`/`type_text`/`scroll` → đọc lại ảnh kết quả để xác nhận giao diện đã đổi đúng mong muốn.
 2. **Xử lý cảnh báo từ `gui_action`:** Khi thấy **`WARN: screen unchanged`**, **`WARN: screen returned to state`** hoặc **`WARN: oscillation loop`**, **DỪNG bấm lặp** ngay và đổi chiến lược: `zoom` kiểm tọa độ, `scroll` (`direction="down"`, `amount=5`), hoặc phím tắt (`Tab`, `Escape`, `Return`).
-3. **Tiếng Việt có dấu:** **Cấm `xdotool type`** cho tiếng Việt có dấu (dễ mất dấu/lỗi phím); luôn dùng `type_text` (tự dán qua clipboard trên X11). Sau khi cuộn/chuyển trang có thể gọi `wait` (`wait_sec=1.0`).
+3. **Tiếng Việt có dấu & xóa sạch ô nhập:** **Cấm `xdotool type`** cho tiếng Việt có dấu (dễ mất dấu/lỗi phím); với ô nhập cần xóa sạch/dán tiếng Việt có dấu, ưu tiên `action="clear_and_type"` hoặc `action="triple_click"` rồi `type_text` (tự dán qua clipboard trên X11). Sau khi cuộn/chuyển trang có thể gọi `wait` (`wait_sec=1.0`).
 4. **Kỷ luật Working Memory `<12K` & chống mất điểm:** Giữ ghi chú trạng thái ngắn gọn (không dump dữ liệu dài vào ngữ cảnh); bài chỉ xem/tra cứu trên GUI tuyệt đối không bấm *Duyệt*, *Xóa*, *Lưu*.

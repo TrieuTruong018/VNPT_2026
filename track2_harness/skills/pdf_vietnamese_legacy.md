@@ -30,4 +30,4 @@ Lưu ý an toàn:
 1. Nhận diện nhanh: VNI-Windows có dấu số sau nguyên âm (`aù`, `oâ`, `ñ`); TCVN3 có ký tự lạ (`TiÕng ViÖt`); nếu đề kèm bảng mã hex/VISCII hãy nạp vào `hex_table` để chuyển chính xác 100%.
 2. Luôn chuẩn hóa **Unicode NFC** (`unicodedata.normalize("NFC", text)`) và in thử 5 dòng đầu để kiểm tra dấu tiếng Việt.
 3. Không sửa file nguồn gốc; ghi kết quả UTF-8 sạch vào `/app/output/`.
-4. Với PDF dài, dùng Python hoặc `grep -n -i` lọc từ `/tmp/*.txt` thay vì lặp lại `cat`/`head`/`tail` in toàn bộ ra stdout.
+4. Gom đọc nhiều file PDF/text và lọc từ `/tmp/*.txt` trong **1 script Python** (hoặc `grep -n -i`) thay vì lặp lại `cat`/`head`/`tail` in toàn bộ ra stdout.

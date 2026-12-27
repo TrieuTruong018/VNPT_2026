@@ -1,4 +1,4 @@
-# Skill: `web_cookie_erp` — Cookie, HTML & Phân Trang
+# Skill: `web_cookie_erp` — Cookie & HTML
 
 Offline (cấm `pip install`/`apt-get`): stdlib, không in HTML thô.
 
@@ -11,7 +11,7 @@ BASE = "http://shop.local:8080"  # mail.local / erp.local
 
 def get_html(p):
     with request.urlopen(request.Request(BASE + p, headers={"Cookie": CK}), timeout=15) as r:
-        return r.read().decode("utf-8", errors="replace")
+        return r.read().decode("utf-8", "replace")
 
 def post_form(p, data):
     h = {"Cookie": CK, "Content-Type": "application/x-www-form-urlencoded"}
@@ -20,7 +20,7 @@ def post_form(p, data):
 
 class PageParser(HTMLParser):
     def __init__(self):
-        super().__init__(convert_charrefs=True)
+        super().__init__()
         self.headers, self.rows, self.links, self.forms = [], [], [], []
         self._th = False; self._r = self._c = None; self._tg = []
     def handle_starttag(self, t, a):
@@ -38,8 +38,8 @@ class PageParser(HTMLParser):
         elif t in ("td", "th") and self._c is not None:
             self._r.append(" ".join("".join(self._c).split())); self._c = None
         elif t == "tr" and self._r:
-            is_h = self._th or all(tg == "th" and sc != "row" for tg, sc in self._tg)
-            (self.headers if is_h else self.rows).append(self._r); self._r = None
+            (self.headers if self._th or all(tg == "th" and sc != "row" for tg, sc in self._tg) else self.rows).append(self._r)
+            self._r = None
 
 def crawl_unique(tpl, key_col=0, max_pages=50):
     seen_ids, out = set(), []
@@ -53,5 +53,5 @@ def crawl_unique(tpl, key_col=0, max_pages=50):
     return out
 ```
 
-1. Đọc `pp.links`/`pp.forms` trước `GET`/`POST`; cấm `re.findall` rồi `zip()`.
-2. Tách `headers`/`rows` (giữ `<th scope="row">`), dedup `seen_ids`; mail giữ `in_reply_to`, `Re:`; read-only cấm `POST`.
+1. Gom `GET`/parse vào **1 script**; tách `POST` sau kiểm tra, cấm re-POST (`g=0`).
+2. Đọc `pp.links`/`pp.forms`; cấm `re.findall`+`zip()`; tách `headers`/`rows` (giữ `<th scope="row">`), dedup `seen_ids`; mail giữ `in_reply_to`/`Re:`; read-only cấm `POST`.

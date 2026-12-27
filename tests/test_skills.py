@@ -369,9 +369,10 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "TUYỆT ĐỐI KHÔNG" in BASE_SYSTEM_PROMPT
     # Sprint Round 2: 1-script batch read, rule-function separation, anti-hallucination, separate write/mutate, g=0 dedup
     assert "1 script Python duy nhất" in BASE_SYSTEM_PROMPT
-    assert "/tmp/work_notes.json" in BASE_SYSTEM_PROMPT
-    assert 'load_skill("web_cookie_erp")' in BASE_SYSTEM_PROMPT
-    assert ".docx" in BASE_SYSTEM_PROMPT
+    assert "/tmp/work_notes.json" in BASE_SYSTEM_PROMPT and "os.replace" in BASE_SYSTEM_PROMPT
+    assert "KHÔNG lưu Cookie" in BASE_SYSTEM_PROMPT
+    assert 'load_skill("web_cookie_erp")' in BASE_SYSTEM_PROMPT and "thực sự yêu cầu" in BASE_SYSTEM_PROMPT
+    assert ".docx" in BASE_SYSTEM_PROMPT and "word/media/" in BASE_SYSTEM_PROMPT
     assert "KHONG_DU_DU_LIEU" in BASE_SYSTEM_PROMPT and "tự bịa" in BASE_SYSTEM_PROMPT
     assert "hàm Python" in BASE_SYSTEM_PROMPT
     assert "Tách riêng thao tác ghi/mutate" in BASE_SYSTEM_PROMPT

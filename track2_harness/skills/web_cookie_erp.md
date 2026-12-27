@@ -1,6 +1,6 @@
 # Skill: `web_cookie_erp` — Cookie & Phân Trang
 
-Offline (cấm `pip install`/`apt-get`): stdlib, kèm `Cookie` cho HTML & `/assets/app.js`.
+Offline (cấm `pip install`/`apt-get`): stdlib, gửi `Cookie` đúng origin nội bộ.
 
 ```python
 from html.parser import HTMLParser
@@ -43,5 +43,5 @@ def crawl_unique(tpl, key_col=0, max_pages=50):
   return out
 ```
 
-1. Tải `/assets/app.js` kèm `Cookie`, regex `(/api/[^"']+)` moi URL; cấm đoán.
-2. JSON (`total`/`nextOffset`), HTML (`Next`), khớp 100%; thiếu `KHONG_DU_DU_LIEU`; `/tmp/work_notes.json`; `in_reply_to`; `g=0`.
+1. Tải `/assets/app.js` kèm `Cookie`, regex `(/api/[^"']+)` hỗ trợ tìm URL; cấm đoán.
+2. Đọc response (`total`/`nextOffset`, HTML `Next`), khớp 100%; thiếu `KHONG_DU_DU_LIEU`; `/tmp/work_notes.json`; `in_reply_to`; `g=0`.

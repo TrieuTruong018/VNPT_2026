@@ -41,6 +41,7 @@ from track2_harness.tools.parallel import (
     ToolCallItem,
     execute_tool_calls_batch,
     resolve_max_concurrency,
+    resolve_max_images_per_turn,
     resolve_parallel_read_flag,
 )
 from track2_harness.tools.shell import RUN_SHELL_SPEC, ShellTool
@@ -330,6 +331,7 @@ class VNPTAgent(BaseAgent):
         enable_pre_finish_audit: bool = True,
         enable_parallel_read_tools: bool | None = None,
         parallel_read_max_concurrency: int | None = None,
+        parallel_max_images_per_turn: int | None = None,
         bootstrapper: Any | None = None,
         shell_tool: Any | None = None,
         vision_tool: Any | None = None,
@@ -355,6 +357,7 @@ class VNPTAgent(BaseAgent):
         self.enable_pre_finish_audit = bool(enable_pre_finish_audit)
         self.enable_parallel_read_tools = resolve_parallel_read_flag(enable_parallel_read_tools)
         self.parallel_read_max_concurrency = resolve_max_concurrency(parallel_read_max_concurrency)
+        self.parallel_max_images_per_turn = resolve_max_images_per_turn(parallel_max_images_per_turn)
         self._bootstrapper = bootstrapper
         self._shell_tool = shell_tool
         self._vision_tool = vision_tool
@@ -458,6 +461,9 @@ class VNPTAgent(BaseAgent):
         parallel_read_batches = 0
         parallel_read_calls = 0
         sequential_tool_calls = 0
+        dedup_image_calls = 0
+        deferred_image_calls = 0
+        seen_image_keys: set[tuple[Any, ...]] = set()
         model_tier_counts: dict[str, int] = {"flash": 0, "swift": 0, "pro": 0}
         propagating_exc = False
 
@@ -1109,10 +1115,14 @@ class VNPTAgent(BaseAgent):
                     enabled=self.enable_parallel_read_tools,
                     max_concurrency=self.parallel_read_max_concurrency,
                     on_result=_record_tool_result,
+                    seen_image_keys=seen_image_keys,
+                    max_images_per_turn=self.parallel_max_images_per_turn,
                 )
                 parallel_read_batches += batch_outcome.stats.parallel_batches
                 parallel_read_calls += batch_outcome.stats.parallel_calls
                 sequential_tool_calls += batch_outcome.stats.sequential_calls
+                dedup_image_calls += batch_outcome.stats.dedup_image_calls
+                deferred_image_calls += batch_outcome.stats.deferred_image_calls
 
                 turn_sig = tuple(turn_call_sigs)
                 if turn_sig and turn_sig == last_turn_sig:
@@ -1272,6 +1282,8 @@ class VNPTAgent(BaseAgent):
                 "parallel_read_batches": parallel_read_batches,
                 "parallel_read_calls": parallel_read_calls,
                 "sequential_tool_calls": sequential_tool_calls,
+                "dedup_image_calls": dedup_image_calls,
+                "deferred_image_calls": deferred_image_calls,
             }
             if context is not None:
                 if hasattr(context, "n_input_tokens"):

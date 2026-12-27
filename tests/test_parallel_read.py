@@ -844,3 +844,74 @@ def test_vnpt_agent_feature_flag_off_disables_parallelism(
         assert ctx.metadata["sequential_tool_calls"] == 4
 
     asyncio.run(_run())
+
+
+def test_hostname_not_classified_as_readonly_shell():
+    assert is_parallel_safe_tool_call("run_shell", {"command": "hostname new-node"}) is False
+    assert is_parallel_safe_tool_call("run_shell", {"command": "hostname"}) is False
+
+
+def test_inspect_image_guards_text_dedup_zoom_and_burst_cap():
+    async def _run():
+        executed: list[tuple[str, int, object, str]] = []
+        seen: set[tuple[object, ...]] = set()
+
+        async def _exec(item: ToolCallItem) -> ToolResult:
+            p = str(item.arguments.get("path", ""))
+            pg = int(item.arguments.get("page", 1))
+            cb = item.arguments.get("crop_box")
+            enh = str(item.arguments.get("enhance", "none"))
+            executed.append((p, pg, cb, enh))
+            if p.endswith("transient_err.png"):
+                return ToolResult(output="temporary failure", is_error=True)
+            return ToolResult(output=f"ok:{p}:p{pg}")
+
+        # Turn 1: 1 text file (blocked), 4 unique images (executed), 1 duplicate in same turn (dedup), 2 overflow (deferred)
+        turn1 = [
+            ToolCallItem("t0", "inspect_image", {"path": "/app/notes.txt"}, 0),
+            ToolCallItem("t1", "inspect_image", {"path": "/app/a.png", "page": 1}, 1),
+            ToolCallItem("t2", "inspect_image", {"path": "/app/a.png", "page": 1}, 2),  # same-turn dup
+            ToolCallItem("t3", "inspect_image", {"path": "/app/b.pdf", "page": 1}, 3),
+            ToolCallItem("t4", "inspect_image", {"path": "/app/c.pdf", "page": 1}, 4),
+            ToolCallItem("t5", "inspect_image", {"path": "/app/transient_err.png", "page": 1}, 5),
+            ToolCallItem("t6", "inspect_image", {"path": "/app/d.png", "page": 1}, 6),  # 5th new -> deferred
+        ]
+        out1 = await execute_tool_calls_batch(
+            turn1,
+            _exec,
+            enabled=True,
+            max_concurrency=4,
+            seen_image_keys=seen,
+            max_images_per_turn=4,
+        )
+        assert len(out1.results) == 7
+        assert out1.results[0].is_error and out1.results[0].metadata.get("blocked_text_image") is True
+        assert out1.results[1].output == "ok:/app/a.png:p1"
+        assert out1.results[2].metadata.get("dedup_inspect_image") is True
+        assert out1.results[6].metadata.get("deferred_image_burst") is True
+        assert out1.stats.blocked_text_image_calls == 1
+        assert out1.stats.dedup_image_calls == 1
+        assert out1.stats.deferred_image_calls == 1
+        assert len(executed) == 4
+
+        # Turn 2: re-viewing exact same a.png is deduped, BUT zooming a.png with crop_box OR retrying transient_err.png IS allowed
+        turn2 = [
+            ToolCallItem("t7", "inspect_image", {"path": "/app/a.png", "page": 1}, 0),  # cross-turn dup
+            ToolCallItem("t8", "inspect_image", {"path": "/app/a.png", "page": 1, "crop_box": [10, 10, 200, 200], "enhance": "red_stamp"}, 1),
+            ToolCallItem("t9", "inspect_image", {"path": "/app/transient_err.png", "page": 1}, 2),
+        ]
+        out2 = await execute_tool_calls_batch(
+            turn2,
+            _exec,
+            enabled=True,
+            max_concurrency=4,
+            seen_image_keys=seen,
+            max_images_per_turn=4,
+        )
+        assert out2.results[0].metadata.get("dedup_inspect_image") is True
+        assert out2.results[1].output == "ok:/app/a.png:p1"
+        assert out2.results[2].is_error is True  # retried because Turn 1 failed
+        assert out2.stats.dedup_image_calls == 1
+        assert len(executed) == 6
+
+    asyncio.run(_run())

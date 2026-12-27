@@ -34,7 +34,31 @@ from track2_harness.protocols import ToolResult
 
 PARALLEL_READ_ENV_VAR = "TRACK2_ENABLE_PARALLEL_READ_TOOLS"
 PARALLEL_MAX_CONCURRENCY_ENV_VAR = "TRACK2_PARALLEL_READ_MAX_CONCURRENCY"
+PARALLEL_MAX_IMAGES_ENV_VAR = "TRACK2_PARALLEL_MAX_IMAGES_PER_TURN"
 DEFAULT_MAX_CONCURRENCY = 4
+DEFAULT_MAX_IMAGES_PER_TURN = 4
+
+_TEXT_ONLY_EXTENSIONS = frozenset(
+    {
+        ".txt",
+        ".csv",
+        ".tsv",
+        ".json",
+        ".jsonl",
+        ".md",
+        ".xml",
+        ".html",
+        ".htm",
+        ".py",
+        ".sh",
+        ".log",
+        ".ini",
+        ".cfg",
+        ".toml",
+        ".yaml",
+        ".yml",
+    }
+)
 
 _TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
 _FALSY_ENV = frozenset({"0", "false", "no", "off"})
@@ -106,7 +130,6 @@ _ALWAYS_READONLY_CMDS = frozenset(
         "whoami",
         "id",
         "uname",
-        "hostname",
         "printenv",
         "ps",
         "lsblk",
@@ -219,6 +242,78 @@ def resolve_max_concurrency(
     return max(1, int(default))
 
 
+def resolve_max_images_per_turn(
+    explicit: int | None = None,
+    *,
+    default: int = DEFAULT_MAX_IMAGES_PER_TURN,
+) -> int:
+    """Resolve max new inspect_image executions allowed per assistant turn."""
+    if explicit is not None:
+        return max(1, int(explicit))
+    raw = os.environ.get(PARALLEL_MAX_IMAGES_ENV_VAR)
+    if raw is not None and raw.strip():
+        try:
+            return max(1, int(raw.strip()))
+        except ValueError:
+            pass
+    return max(1, int(default))
+
+
+def _is_text_only_path(path_value: Any) -> bool:
+    if not isinstance(path_value, str):
+        return False
+    norm = path_value.strip().lower()
+    if not norm:
+        return False
+    _, ext = posixpath.splitext(norm)
+    return ext in _TEXT_ONLY_EXTENSIONS
+
+
+def make_inspect_image_key(arguments: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
+    """Build canonical dedup key for an `inspect_image` call.
+
+    Calls with different `crop_box`, `rotate_deg`, or `enhance` produce distinct keys
+    so zooming/enhancing a previously viewed image is ALWAYS permitted.
+    """
+    if not isinstance(arguments, Mapping):
+        return None
+    raw_path = arguments.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    norm_path = posixpath.normpath(raw_path.strip().replace("\\", "/"))
+    raw_page = arguments.get("page")
+    if raw_page is None:
+        page = 1
+    else:
+        if isinstance(raw_page, bool):
+            return None
+        try:
+            page = int(raw_page)
+        except (TypeError, ValueError):
+            return None
+    raw_crop = arguments.get("crop_box")
+    crop_key: tuple[int, ...] | None = None
+    if raw_crop is not None:
+        if not isinstance(raw_crop, (list, tuple)) or len(raw_crop) != 4:
+            return None
+        try:
+            crop_key = tuple(int(round(float(v))) for v in raw_crop)
+        except (TypeError, ValueError):
+            return None
+    raw_rot = arguments.get("rotate_deg")
+    if raw_rot is None:
+        rotate = 0
+    else:
+        if isinstance(raw_rot, bool):
+            return None
+        try:
+            rotate = int(raw_rot)
+        except (TypeError, ValueError):
+            return None
+    enhance = str(arguments.get("enhance", "none") or "none").strip().lower()
+    return (norm_path, page, crop_key, rotate, enhance)
+
+
 @dataclass(frozen=True)
 class ToolCallItem:
     """Normalized representation of a single tool call in an assistant turn."""
@@ -245,6 +340,9 @@ class BatchExecutionStats:
     parallel_calls: int = 0
     sequential_calls: int = 0
     error_count: int = 0
+    dedup_image_calls: int = 0
+    blocked_text_image_calls: int = 0
+    deferred_image_calls: int = 0
 
 
 @dataclass(frozen=True)
@@ -789,6 +887,8 @@ async def execute_tool_calls_batch(
     max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
     classifier: Callable[[str, Mapping[str, Any] | None], bool] = is_parallel_safe_tool_call,
     on_result: Callable[[ToolCallItem, ToolResult], None] | None = None,
+    seen_image_keys: set[tuple[Any, ...]] | None = None,
+    max_images_per_turn: int | None = None,
 ) -> BatchExecutionResult:
     """Execute one assistant turn's tool calls with barrier-safe read parallelism.
 
@@ -800,6 +900,10 @@ async def execute_tool_calls_batch(
       isolated singletons run strictly sequentially as ordering barriers.
     - Isolates branch exceptions into `ToolResult(is_error=True)` without
       crashing the turn or dropping sibling results.
+    - Optionally guards `inspect_image` (when `enabled=True` and `seen_image_keys`
+      or `max_images_per_turn` is provided): blocks plain-text files, deduplicates
+      identical `(path, page, crop_box, rotate_deg, enhance)` re-views, and caps
+      new image loads per turn to avoid context bloat / TPM bursts.
     - If `on_result` is provided, invokes it in exact original index order
       after each execution group completes (so state transitions before any
       subsequent barrier remain 100% deterministic).
@@ -812,11 +916,67 @@ async def execute_tool_calls_batch(
     results: list[ToolResult | None] = [None] * len(normalized)
     sem = asyncio.Semaphore(max(1, int(max_concurrency)))
 
+    # Pre-screen inspect_image calls when image guards are active
+    prefilled: dict[int, ToolResult] = {}
+    image_keys_by_idx: dict[int, tuple[Any, ...]] = {}
+    dedup_image_calls = 0
+    blocked_text_image_calls = 0
+    deferred_image_calls = 0
+    if enabled and (seen_image_keys is not None or max_images_per_turn is not None):
+        turn_seen_keys: set[tuple[Any, ...]] = set(seen_image_keys) if seen_image_keys is not None else set()
+        new_images_scheduled = 0
+        img_cap = max(1, int(max_images_per_turn)) if max_images_per_turn is not None else None
+        for idx, item in enumerate(normalized):
+            if item.name != "inspect_image":
+                continue
+            raw_path = item.arguments.get("path")
+            if _is_text_only_path(raw_path):
+                blocked_text_image_calls += 1
+                prefilled[idx] = ToolResult(
+                    output=(
+                        f"Blocked: {raw_path} là file văn bản thuần (text/csv/json), "
+                        "KHÔNG dùng `inspect_image`. Hãy đọc toàn bộ file text trong 1 script Python qua `run_shell`."
+                    ),
+                    is_error=True,
+                    metadata={"blocked_text_image": True},
+                )
+                continue
+            img_key = make_inspect_image_key(item.arguments)
+            if img_key is not None and seen_image_keys is not None and img_key in turn_seen_keys:
+                dedup_image_calls += 1
+                prefilled[idx] = ToolResult(
+                    output=(
+                        f"Dedup: ảnh {img_key[0]} (page={img_key[1]}) đã được xem trước đó với cùng thông số. "
+                        "Không tải lại để tiết kiệm token; hãy dùng dữ liệu đã ghi chú hoặc truyền `crop_box`/`rotate_deg`/`enhance` nếu cần phóng to chi tiết."
+                    ),
+                    is_error=False,
+                    metadata={"dedup_inspect_image": True},
+                )
+                continue
+            if img_cap is not None and new_images_scheduled >= img_cap:
+                deferred_image_calls += 1
+                prefilled[idx] = ToolResult(
+                    output=(
+                        f"Deferred: giới hạn tối đa {img_cap} ảnh mới/lượt để tránh phình ngữ cảnh và quá tải TPM. "
+                        "Hãy xử lý & lưu tóm tắt các ảnh trên vào `/tmp/` rồi mới xem tiếp nếu thực sự cần."
+                    ),
+                    is_error=False,
+                    metadata={"deferred_image_burst": True},
+                )
+                continue
+            new_images_scheduled += 1
+            if img_key is not None:
+                image_keys_by_idx[idx] = img_key
+                if seen_image_keys is not None:
+                    turn_seen_keys.add(img_key)
+
     parallel_batches = 0
     parallel_calls = 0
     sequential_calls = 0
 
     async def _invoke(item: ToolCallItem) -> ToolResult:
+        if item.index in prefilled:
+            return prefilled[item.index]
         try:
             maybe = executor(item)
             res = await maybe if inspect.isawaitable(maybe) else maybe
@@ -836,13 +996,19 @@ async def execute_tool_calls_batch(
             return _exception_to_tool_result(item, exc)
 
     async def _bounded_invoke(item: ToolCallItem) -> ToolResult:
+        if item.index in prefilled:
+            return prefilled[item.index]
         async with sem:
             return await _invoke(item)
 
     for group in groups:
         if group.mode == "parallel":
-            parallel_batches += 1
-            parallel_calls += len(group.indices)
+            exec_indices = [idx for idx in group.indices if idx not in prefilled]
+            if len(exec_indices) >= 2:
+                parallel_batches += 1
+                parallel_calls += len(exec_indices)
+            elif len(exec_indices) == 1:
+                sequential_calls += 1
             raw_outcomes = await asyncio.gather(
                 *(_bounded_invoke(normalized[idx]) for idx in group.indices),
                 return_exceptions=True,
@@ -856,13 +1022,20 @@ async def execute_tool_calls_batch(
                     results[idx] = outcome
         else:
             idx = group.indices[0]
-            sequential_calls += 1
+            if idx not in prefilled:
+                sequential_calls += 1
             results[idx] = await _invoke(normalized[idx])
 
-        if on_result is not None:
-            for idx in group.indices:
-                res = results[idx]
-                assert res is not None
+        for idx in group.indices:
+            res = results[idx]
+            assert res is not None
+            if (
+                seen_image_keys is not None
+                and idx in image_keys_by_idx
+                and not res.is_error
+            ):
+                seen_image_keys.add(image_keys_by_idx[idx])
+            if on_result is not None:
                 on_result(normalized[idx], res)
 
     final_results = [r for r in results if r is not None]
@@ -872,6 +1045,9 @@ async def execute_tool_calls_batch(
         parallel_calls=parallel_calls,
         sequential_calls=sequential_calls,
         error_count=error_count,
+        dedup_image_calls=dedup_image_calls,
+        blocked_text_image_calls=blocked_text_image_calls,
+        deferred_image_calls=deferred_image_calls,
     )
     plan = tuple((g.mode, len(g.indices)) for g in groups)
     return BatchExecutionResult(results=final_results, stats=stats, group_plan=plan)

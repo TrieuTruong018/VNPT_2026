@@ -53,5 +53,5 @@ def crawl_unique(tpl, key_col=0, max_pages=50):
     return out
 ```
 
-1. Gom `GET`/parse vào **1 script**; tách `POST` sau kiểm tra, cấm re-POST (`g=0`).
-2. Đọc `pp.links`/`pp.forms`; cấm `re.findall`+`zip()`; tách `headers`/`rows` (giữ `<th scope="row">`), dedup `seen_ids`; mail giữ `in_reply_to`/`Re:`; read-only cấm `POST`.
+1. Đọc HTML trước lấy `pp.links`/`pp.forms` & đối chiếu tổng bản ghi giao diện khớp 100% `len(rows)`; thiếu trường trả `KHONG_DU_DU_LIEU` (không bịa).
+2. Gom `GET` 1 script; tách `POST` (cấm re-POST `g=0`, read-only cấm `POST`); mail giữ `in_reply_to`/`Re:`.

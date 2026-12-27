@@ -290,17 +290,52 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
     assert "RubricRefine" in policy_text and "Code-as-Auditor" in policy_text
     assert "MET" in policy_text and "NOT MET" in policy_text
+    assert "KHONG_DU_DU_LIEU" in policy_text
     py_blocks = _extract_python_blocks(policy_text)
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "policy_compliance_audit.md", "exec"), ns)
+    require_fields = ns["require_fields"]
     evaluate_checks = ns["evaluate_checks"]
     assert_compliant = ns["assert_compliant"]
+    assert require_fields([{"id": "1", "amount": "100"}], ["id", "amount"]) == (True, [])
+    assert require_fields([{"id": "1"}], ["id", "discount"]) == (False, ["discount"])
+    assert require_fields([], ["id"]) == (False, ["id"])
     assert evaluate_checks({"date": "MET", "stamp": "MET"}) == (True, [])
     assert_compliant({"date": "MET", "stamp": "MET"})
     ok, blockers = evaluate_checks({"date": "MET", "stamp": "NOT MET"})
     assert ok is False and "stamp=NOT MET" in blockers
     with pytest.raises(AssertionError, match="stamp=NOT MET"):
         assert_compliant({"date": "MET", "stamp": "NOT MET"})
+
+
+def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathlib.Path):
+    # Verify web_cookie_erp checks total count parity & anti-hallucination
+    web_text = SkillStore().load_skill("web_cookie_erp").output
+    assert "khớp 100%" in web_text and "KHONG_DU_DU_LIEU" in web_text
+
+    # Runtime test batch_extract_dir on synthetic .txt + .docx files
+    pdf_text = SkillStore().load_skill("pdf_vietnamese_legacy").output
+    py_blocks = _extract_python_blocks(pdf_text)
+    ns: dict[str, object] = {}
+    exec(compile(py_blocks[0], "pdf_vietnamese_legacy.md", "exec"), ns)
+    batch_extract_dir = ns["batch_extract_dir"]
+    assert callable(batch_extract_dir)
+
+    (tmp_path / "note.txt").write_text("Quy chế kiểm kho 2026", encoding="utf-8")
+    docx_path = tmp_path / "report.docx"
+    with zipfile.ZipFile(docx_path, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:t>Hồ sơ dự thầu A</w:t></w:p></w:body></w:document>',
+        )
+
+    extracted = batch_extract_dir(str(tmp_path))
+    by_name = {pathlib.Path(r["path"]).name: r for r in extracted}
+    assert "note.txt" in by_name and "Quy chế kiểm kho 2026" in by_name["note.txt"]["preview"]
+    assert "report.docx" in by_name and "Hồ sơ dự thầu A" in by_name["report.docx"]["preview"]
+    assert by_name["note.txt"]["needs_vision"] is False
+    assert by_name["report.docx"]["needs_vision"] is False
 
 
 def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
@@ -323,8 +358,10 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     # Round 2 offline guardrail: explicitly forbid pip install & apt-get
     assert "pip install" in BASE_SYSTEM_PROMPT and "apt-get" in BASE_SYSTEM_PROMPT
     assert "TUYỆT ĐỐI KHÔNG" in BASE_SYSTEM_PROMPT
-    # Sprint Round 2: batch read/inspect in 1 script, separate write/mutate, g=0 dedup
-    assert "1 script Python" in BASE_SYSTEM_PROMPT and "gom nhiều bước đọc" in BASE_SYSTEM_PROMPT
+    # Sprint Round 2: 1-script batch read, rule-function separation, anti-hallucination, separate write/mutate, g=0 dedup
+    assert "1 script Python duy nhất" in BASE_SYSTEM_PROMPT
+    assert "KHONG_DU_DU_LIEU" in BASE_SYSTEM_PROMPT and "tự bịa" in BASE_SYSTEM_PROMPT
+    assert "hàm Python" in BASE_SYSTEM_PROMPT
     assert "Tách riêng thao tác ghi/mutate" in BASE_SYSTEM_PROMPT
     assert "g=0" in BASE_SYSTEM_PROMPT and "re-POST" in BASE_SYSTEM_PROMPT
     # Round 2 GUI-only guardrail: conditional gui_navigation load, forbid bypass, stop loops

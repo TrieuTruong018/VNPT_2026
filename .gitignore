@@ -1,9 +1,11 @@
 # Secrets & VNPT API credentials
 .env
 .env.*
-!.env.example
-api-keys.json
-api_keys.json
+**/.env
+**/.env.*
+!**/.env.example
+api-keys*.json
+api_keys*.json
 *secret*
 *.key
 

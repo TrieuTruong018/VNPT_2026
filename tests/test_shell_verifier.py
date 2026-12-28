@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import base64
+import io
 import json
 import os
 import random
@@ -12,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import zipfile
@@ -26,20 +28,38 @@ from track2_harness.protocols import (
     ShellToolProtocol,
     VerifierToolProtocol,
 )
+from track2_harness.tools import results as results_module
+from track2_harness.tools import shell as shell_module
 from track2_harness.tools import verifier as verifier_module
-from track2_harness.tools.bootstrap import PROBE_COMMAND, PROBE_PY, Bootstrapper, parse_bootstrap_output
+from track2_harness.tools.bootstrap import (
+    GIVEN_MARK,
+    MONTH_NOTE,
+    PROBE_COMMAND,
+    PROBE_PY,
+    Bootstrapper,
+    build_probe_command,
+    parse_bootstrap_output,
+)
+from track2_harness.tools.results import result_paths, show_results, split_results, take_results
 from track2_harness.tools.shell import (
     NOT_SAVED,
     ShellTool,
     collapse_base64,
     collapse_repeats,
+    command_path,
+    expand_variables,
     find_values,
     looks_like_binary,
     looks_like_html,
+    note_sent,
+    sends_to_web,
     show_values,
+    stops_at_confirmation,
     wrap_command,
 )
 from track2_harness.tools.verifier import VERIFY_PY, OutputVerifier, build_verify_command, find_output_paths, read_task
+from track2_harness.tools.workbook import column_name
+from track2_harness.tools.workbook_outline import outline
 
 
 def run_py(script: str, *args: object, path: str = "") -> ExecResult:
@@ -53,7 +73,7 @@ def run_py(script: str, *args: object, path: str = "") -> ExecResult:
     return ExecResult(proc.stdout.decode("utf-8"), proc.stderr.decode("utf-8"), proc.returncode)
 
 
-def run_probe(root, hosts=(), ports=(), script: str = PROBE_PY) -> ExecResult:
+def run_probe(root, hosts=(), ports=(), script: str = PROBE_PY, **options) -> ExecResult:
     app = root / "app"
     config = {
         "app": str(app),
@@ -61,6 +81,7 @@ def run_probe(root, hosts=(), ports=(), script: str = PROBE_PY) -> ExecResult:
         "state": str(root / "state"),
         "hosts": hosts,
         "ports": ports,
+        **options,
     }
     return run_py(script, json.dumps(config))
 
@@ -80,7 +101,7 @@ def test_modules_match_shared_protocols():
 
 def test_container_scripts_are_portable():
     verify = build_verify_command({"app": "/app"})
-    for command in (PROBE_COMMAND, verify):
+    for command in (PROBE_COMMAND, build_probe_command(named=["/app/files/quy_chế.pdf"] * 40), verify):
         assert len(command) + command.count('"') < 24_000
         assert command.isascii()
     for script in (PROBE_PY, VERIFY_PY):
@@ -203,10 +224,36 @@ def test_probe_tree_is_bounded_and_shows_every_directory(tmp_path):
     info = parse_bootstrap_output(run_probe(tmp_path).stdout)
 
     assert len(info.files_tree.splitlines()) < 40
-    for expected in ("anh/ (200 files", "+175 more files", "000.txt (2 KB)", "output/ (0 files", ".an (0 B)"):
+    for expected in ("anh/ (200 files", "{000..199}.txt (200 files, 2 KB)", "000.txt (2 KB)", "output/ (0 files", ".an (0 B)"):
         assert expected in info.files_tree
     assert "'hai  cách.txt'" in info.files_tree
     assert {"py:requests", "py:openpyxl", "py:pypdf"} <= info.installed_tools.keys()
+
+
+def test_probe_tree_never_hides_a_single_document_behind_a_long_series(tmp_path):
+    folder = tmp_path / "app" / "files"
+    folder.mkdir(parents=True)
+    for n in range(1, 41):
+        (folder / f"phieu_{n:02}.pdf").write_bytes(b"x" * (1_024 * (50 + n % 3)))
+    for name in ("phieu_xac_nhan.png", "quy_che.pdf", "so_1.txt", "so_2.txt", "so_10.txt"):
+        (folder / name).write_bytes(b"abc")
+    for n in range(4):
+        (folder / f"cu_{n}.csv").write_bytes("tiền".encode("utf-16"))
+    lines = parse_bootstrap_output(run_probe(tmp_path).stdout).files_tree.splitlines()
+    assert lines[-8:] == [
+        f"{folder}/ (49 files, 0 dirs)", "  cu_{0..3}.csv (4 files, 10 B, UTF-16)", "  phieu_{01..40}.pdf (40 files, 50 KB - 52 KB)",
+        "  phieu_xac_nhan.png (3 B)", "  quy_che.pdf (3 B)", "  so_1.txt (3 B)", "  so_10.txt (3 B)", "  so_2.txt (3 B)",
+    ]
+
+
+def test_probe_tree_drops_sizes_before_it_drops_names(tmp_path):
+    folder = tmp_path / "app" / "files"
+    folder.mkdir(parents=True)
+    names = [f"{word}{'x' * 20}.pdf" for word in ("".join(chr(97 + n // 26 ** k % 26) for k in range(3)) for n in range(120))]
+    for name in names:
+        (folder / name).write_bytes(b"abc")
+    tree = parse_bootstrap_output(run_probe(tmp_path).stdout).files_tree
+    assert len(tree) <= 4_000 and all(name in tree for name in names)
 
 
 @pytest.mark.parametrize(("folders", "files"), [(12, 25), (100, 0)], ids=["many-files", "many-folders"])
@@ -246,6 +293,211 @@ def test_probe_leaves_no_half_written_copies(tmp_path):
     assert (tmp_path / "state/originals/files/a.txt").read_text(encoding="utf-8") == "đủ"
 
 
+FAKE_PDFTOTEXT = """
+import subprocess
+
+def fake_pdftotext(command, **options):
+    assert command[0] == "pdftotext" and command[-1] == "-" and options["timeout"] <= 5
+    with open(command[-2], encoding="utf-8") as f:
+        return subprocess.CompletedProcess(command, 0, f.read().encode("utf-8"))
+
+subprocess.run = fake_pdftotext
+"""
+
+
+def prefetch(root, files, named=(), script=FAKE_PDFTOTEXT + PROBE_PY):
+    app = root / "app"
+    (app / "files").mkdir(parents=True, exist_ok=True)
+    for name, content in files.items():
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+    raw = run_probe(root, script=script, named=[str(app / name) for name in named]).stdout
+    return parse_bootstrap_output(raw).documents.replace(str(app), "/app").replace(os.sep, "/")
+
+
+def test_prefetch_shows_small_documents_and_lists_scans(tmp_path):
+    shown = prefetch(
+        tmp_path,
+        {
+            "files/quy_che.pdf": "Điều 1.   Hạn mức   5.000.000\n\nĐiều 2\f",
+            "files/hop_dong.pdf": "Trang đầu\f \n\f",
+            "files/scan_01.pdf": "\f\f",
+            "files/scan_02.pdf": "\f\f",
+            "files/ghi_chu.txt": "\ufeffdòng 1  \ndòng 2\n",
+            "files/anh.png": b"\x89PNG",
+            "files/tcvn3.txt": "Céng hßa".encode("latin-1"),
+            "files/la.txt": "a\x07b",
+            "files/lon.csv": "x" * 3_001,
+            "output/cu.txt": "bản nháp cũ",
+            ".session": "session=bi_mat",
+            ".gui_token_cu": "bi_mat",
+        },
+    )
+    assert "--- /app/files/quy_che.pdf (1 trang) ---\nĐiều 1.  Hạn mức  5.000.000\nĐiều 2" in shown
+    assert "--- /app/files/hop_dong.pdf (2 trang; trang 2 là ảnh, xem bằng inspect_image) ---\nTrang đầu" in shown
+    assert "--- /app/files/ghi_chu.txt ---\ndòng 1\ndòng 2" in shown
+    assert "(4 trang; đừng dùng pdftotext" in shown and "/app/files/scan_{01,02}.pdf (2 trang/file)" in shown
+    for hidden in ("bi_mat", "bản nháp", "xxx", "anh.png", "tcvn3", "la.txt"):
+        assert hidden not in shown
+
+
+def test_prefetch_puts_files_of_the_task_first_and_stays_small(tmp_path):
+    files = {f"files/a_{n:02}.txt": f"tệp {n} " + "x" * 900 for n in range(9)}
+    shown = prefetch(tmp_path, {**files, "files/z.pdf": "dài " * 2_000 + "\f"}, named=["files/z.pdf"])
+    assert re.findall(r"^--- (\S+)", shown, re.MULTILINE) == ["/app/files/z.pdf"]
+    assert "ký tự nữa, đọc tiếp từ file" in shown and "Còn 9 file nhỏ khác" in shown
+    assert len(shown) < 4_400
+    shown = prefetch(tmp_path / "b", files)
+    assert shown.count("--- /app/files/a_") + int(re.search(r"Còn (\d) file nhỏ khác", shown)[1]) == 9
+    assert 2 <= shown.count("--- /app/files/a_") <= 4
+
+
+def test_prefetch_changes_nothing_and_survives_broken_files(tmp_path):
+    app = tmp_path / "app"
+    files = {"files/a.txt": "một", "files/hong.pdf": b"\xff\xfe hong", "files/con/b.json": "{}"}
+    prefetch(tmp_path, files)
+    before = {path: path.stat().st_mtime_ns for path in app.rglob("*")}
+    assert "một" in prefetch(tmp_path, {}) and "một" in prefetch(tmp_path, {}, script=PROBE_PY)
+    assert {path: path.stat().st_mtime_ns for path in app.rglob("*")} == before
+
+
+def test_prefetch_only_reads_named_files_when_the_task_has_a_screen(tmp_path):
+    files = {"files/a.txt": "không nhắc tới", "files/b.txt": "đề có nhắc", ".gui_token": "bi_mat"}
+    shown = prefetch(tmp_path, files, named=["files/b.txt"])
+    assert "đề có nhắc" in shown and "không nhắc tới" not in shown and "bi_mat" not in shown
+
+
+def test_outline_shows_every_sheet_and_the_kind_of_its_values(tmp_path):
+    path = tmp_path / "so.xlsx"
+    days = [["Mã", "Tên", *range(1, 32), "Muộn"], [None, None, *["T2", "T3"] * 15]]
+    days += [[f"NV{n}", "Lan", *["X"] * 4, None, None, *["X"] * 25, n] for n in range(3, 41)]
+    lists = [["Kỳ", "Tổng"], ["03/2026", "=SUM(B7:B9)"], ["04/2026", ("=B8", 12), ("=" + "B8+" * 30 + "1", 361)], None, None]
+    lists += [["Ngày", "Tiền", "Ghi chú"], [date(2026, 3, 5), "1.250.000 đ", None], ["05/03/2026", 1250000.5, " đã hủy\nxem lại "]]
+    lists += [["6-3-2026", 0.1 + 0.2, "x" * 90]] * 5
+    write_book(
+        path,
+        {"Công": days, "Sổ": [row or [] for row in lists], "Quy ước": [["X", "có mặt " * 20]], "Cũ": [["KH\u00a001", "007"]], "Kết quả": []},
+        states={"Cũ": "hidden"},
+        merged={"Sổ": "A1:A2 " + " ".join(f"C{n}:D{n}" for n in range(6, 13))},
+    )
+    shown = outline(path, 2_400).splitlines()
+    assert shown[0] == 'Sheet "Công" (A1:AH40)' and shown[1] == "1: A=Mã | B=Tên | C=1 | … | AG(33)=31 | AH(34)=Muộn"
+    assert shown[2].startswith("2: C=T2 | T3 | T2") and shown[3].startswith("3: NV3 | Lan | X | X | X | X | I=X | X") and shown[3].endswith(" | 3")
+    assert [line.partition(":")[0] for line in shown[1:5]] == ["1", "2", "3", "40"]
+    assert shown[5:] == [
+        'Sheet "Sổ" (A1:C13, gộp ô A1:A2, C6:D6, C7:D7, C8:D8, C9:D9, C10:D10 và 2 chỗ khác)',
+        "1: A=Kỳ | B=Tổng",
+        '2: "03/2026" | =SUM(B7:B9)',
+        f'3: "04/2026" | =B8 → 12 | ={"B8+" * 17}B… → 361',
+        "6: A=Ngày | B=Tiền | C=Ghi chú",
+        '7: 2026-03-05 | "1.250.000 đ"',
+        '8: "05/03/2026" | 1250000.5 | " đã hủy\\nxem lại "',
+        f'13: "6-3-2026" | 0.3 | {"x" * 59}…',
+        'Sheet "Quy ước" (A1:B1, đã hiện đủ)',
+        f'1: A=X | B={json.dumps("có mặt " * 20, ensure_ascii=False)}',
+        'Sheet "Cũ" (A1:B1, đang ẩn, đã hiện đủ)',
+        '1: A="KH\\u00a001" | B="007"',
+        'Sheet "Kết quả" (trống)',
+    ]
+
+
+def test_outline_fills_its_room_but_names_every_sheet(tmp_path):
+    path = tmp_path / "lon.xlsx"
+    write_book(path, {f"Tháng {n}": [[f"Cột {c}" for c in range(40)]] + [[f"dòng {r}"] * 40 for r in range(30)] for n in range(1, 13)})
+    rooms = (30_000, 9_000, 6_000, 2_400, 300, 40)
+    assert all(len(outline(path, room)) <= room for room in rooms)
+    assert outline(path, 30_000).count("… tới cột AN") == 12 * 2
+    shown = outline(path, 2_400).splitlines()
+    assert [line for line in shown if line.startswith("Sheet")] == [f'Sheet "Tháng {n}" (A1:AN31)' for n in range(1, 13)]
+    assert [line.partition(":")[0] for line in shown[:8]] == ['Sheet "Tháng 1" (A1', "1", "2", "31", 'Sheet "Tháng 2" (A1', "1", "31", 'Sheet "Tháng 3" (A1']
+
+
+def test_outline_shows_the_few_rows_that_a_long_table_fills_differently(tmp_path):
+    path, rows = tmp_path / "dai.xlsx", [["Mã", "Tiền", "Cao nhất"], *[[f"CN{n}", n] for n in range(2, 97)]]
+    for n in (23, 56, 91):
+        rows[n - 1].append(n * 10)
+    write_book(path, {"Doanh thu": rows})
+    shown = outline(path, 2_400).splitlines()
+    assert [line.partition(":")[0] for line in shown[1:]] == ["1", "2", "3", "23", "56", "91", "96"] and shown[5] == "56: CN56 | 56 | 560"
+    write_book(path, {"Doanh thu": rows[:1] + [[f"CN{n}", n, *[n] * (n % 3 == 0)] for n in range(2, 97)]})
+    assert [line.partition(":")[0] for line in outline(path, 2_400).splitlines()[1:]] == ["1", "2", "3", "96"]
+    write_book(path, {"Doanh thu": rows[:1] + [[f"CN{n}", n, *[n] * (n > 80)] for n in range(2, 97)]})
+    assert [line.partition(":")[0] for line in outline(path, 2_400).splitlines()[4:]] == [*map(str, range(81, 93)), "96"]
+
+
+@pytest.mark.parametrize(
+    "month, told",
+    [("05/2031", True), ("5/2031", True), ("T05/2031", True), ("Tháng 5/2031", True), ("15/05/2031", True), (date(2031, 5, 1), False), ("=B5/2031", False)],
+)
+def test_months_kept_as_text_come_with_a_warning(tmp_path, month, told):
+    files = tmp_path / "app/files"
+    files.mkdir(parents=True)
+    write_book(files / "so.xlsx", {"Sổ": [["Mã", "Từ tháng"], ["CN01", month]]})
+    shown = prefetch(tmp_path, {"files/doc.txt": "Từ 05/2031"}, named=["files/so.xlsx"])
+    assert (MONTH_NOTE in shown) is told and "CN01" in shown
+
+
+def test_prefetch_shows_the_structure_of_excel_files(tmp_path):
+    files = tmp_path / "app/files"
+    files.mkdir(parents=True)
+    for n in range(8):
+        write_book(files / f"thang_{n}.xlsx", {"Doanh thu": [["Mã", "Tiền"], *[[f"CN{r}", r] for r in range(20 + n)]]})
+    (files / "hong.xlsx").write_bytes(b"PK hong")
+    shown = prefetch(tmp_path, {"files/doc.txt": "ghi chú", "output/x.txt": ""}, named=["files/thang_7.xlsx", "files/hong.xlsx"])
+    assert shown.index("=== TÀI LIỆU ĐÃ ĐỌC SẴN") < shown.index("--- /app/files/doc.txt") < shown.index("=== CẤU TRÚC FILE EXCEL")
+    assert re.findall(r"--- (\S+\.xlsx) ---\n(.*)\n1: A=Mã \| B=Tiền\n2: CN0 \| 0", shown) == [
+        (f"/app/files/thang_{n}.xlsx", f'Sheet "Doanh thu" (A1:B{21 + n})') for n in (7, 0, 1, 2, 3)
+    ]
+    assert shown.endswith("Còn 4 file Excel khác chưa xem trước.") and len(shown) < 3_000
+    (tmp_path / "app/.gui_token").write_text("bi_mat", encoding="utf-8")
+    only = prefetch(tmp_path, {}, named=["files/thang_7.xlsx"])
+    assert only.startswith("=== CẤU TRÚC FILE EXCEL") and only.count("--- /app") == 1 and "thang_7.xlsx" in only and "Còn" not in only
+
+
+def test_prefetch_reads_a_longer_text_when_the_task_names_it(tmp_path):
+    long = "Điều 1. " + "đ" * 2_000
+    files = {"files/quy_dinh.txt": long, "files/khac.txt": long, "files/bang.csv": "a,b\n" * 800, "files/dai.md": "đ" * 4_001}
+    shown = prefetch(tmp_path, files, named=["files/quy_dinh.txt", "files/bang.csv", "files/dai.md"])
+    assert re.findall(r"^--- (.*) ---$", shown, re.MULTILINE) == ["/app/files/quy_dinh.txt"] and long in shown
+
+
+def test_prefetch_lists_many_scans_in_one_short_name():
+    scans = [[f"/app/a_{n:02}.pdf", 5] for n in (3, 1, 2, 4)] + [["/app/b.pdf", 1], ["/app/c_9.pdf", 2], ["/app/c_11.pdf", 2]]
+    raw = json.dumps({"documents": [], "scans": scans, "hidden": 0})
+    shown = parse_bootstrap_output(f"{BOOTSTRAP_SAMPLE}\n===DOCUMENTS===\n{raw}").documents
+    assert shown.endswith("/app/a_{01..04}.pdf (5 trang/file), /app/b.pdf (1 trang/file), /app/c_{9,11}.pdf (2 trang/file)")
+
+
+def test_documents_given_in_full_are_marked_in_the_folder_tree():
+    folder = "/app/files/ (4 files, 0 dirs)"
+    documents = [["a (1).txt", "", [], "x", 0], ["luat.pdf", 2, [], "Điều 1", 0], ["dk.pdf", 2, [2], "Điều 2", 0], ["dai.txt", 0, [], "x", 900]]
+    documents += [[f"tl_{n:02}_a.pdf", 1, [], "x", 0] for n in range(1, 8)] + [[f"hd_{n}.pdf", 1, [], "x", 0] for n in (1, 3)]
+    raw = json.dumps({"documents": [[f"/app/files/{name}", *rest] for name, *rest in documents], "scans": [], "hidden": 0})
+    names = ["  a (1).txt (12 B)", "  dai.txt (9 KB)", "  dk.pdf (9 KB)", "  luat.pdf (80 KB)", "  tl_{01..07}_a.pdf (7 files, 2 KB - 9 KB)", "  hd_{1..3}.pdf (3 files, 9 KB)"]
+    sample = BOOTSTRAP_SAMPLE.replace("/app/files/quy_che.pdf", "\n".join([folder, *names]))
+    marked = [f"  a (1).txt (12 B, {GIVEN_MARK})", *names[1:3], f"  luat.pdf (80 KB, {GIVEN_MARK})", f"{names[4][:-1]}, {GIVEN_MARK})", names[5]]
+    assert parse_bootstrap_output(f"{sample}\n===DOCUMENTS===\n{raw}").files_tree.splitlines() == [folder, *marked]
+    for damaged in ("", '{"documents": [1]}', "probe step failed: OSError"):
+        assert parse_bootstrap_output(f"{sample}\n===DOCUMENTS===\n{damaged}").files_tree.splitlines() == [folder, *names]
+
+
+def test_prefetch_can_be_missing_or_damaged():
+    for raw in ("", "===DOCUMENTS===\n", "===DOCUMENTS===\nprobe step failed: OSError", '===DOCUMENTS===\n{"documents": [1]}'):
+        assert parse_bootstrap_output(f"{BOOTSTRAP_SAMPLE}\n{raw}").documents == ""
+    empty = json.dumps({"documents": [], "scans": [], "hidden": 0})
+    assert parse_bootstrap_output(f"{BOOTSTRAP_SAMPLE}\n===DOCUMENTS===\n{empty}").documents == ""
+
+
+async def test_prefetch_is_one_command_and_can_be_switched_off(mock_env):
+    task = "Đọc `/app/files/quy_che.pdf`, /app/files/bang gia.xlsx rồi ghi /app/output/a.csv."
+    await Bootstrapper(instruction=task).inspect(mock_env)
+    await Bootstrapper(instruction=task, enable_speculative_prefetch=False).inspect(mock_env)
+    (with_prefetch, _), (without, _) = mock_env.commands
+    assert without == PROBE_COMMAND
+    config = json.loads(re.search(r"'(\{.*\})' 2>/dev/null", with_prefetch)[1])
+    assert config["named"] == ["/app/files/bang", "/app/files/quy_che.pdf", "/app/output/a.csv"]
+
+
 async def test_shell_tool_truncates_and_marks_errors(mock_env):
     tool = ShellTool(max_output_chars=300)
     mock_env.when("huge", ExecResult(stdout="A" * 2000, stderr="", exit_code=0))
@@ -278,6 +530,45 @@ async def test_shell_rejects_commands_that_cannot_start(mock_env, command):
     res = await ShellTool().run(mock_env, command)
     assert res.is_error and res.output.startswith("Error:")
     assert mock_env.commands == []
+
+
+MAIL = "http://mail.local:8080/erp"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        rf'curl -s -X POST -d "m=thu&noi_dung=Kính gửi,\n\nSố: 4\nHết hạn: Không" "{MAIL}" > /tmp/r.html; grep -i "lỗi" /tmp/r.html',
+        rf"curl --data-urlencode 'noi_dung=dòng 1\ndòng 2' {MAIL}",
+        rf'curl -F "noi_dung=dòng 1\ndòng 2" {MAIL}',
+        f'NOI_DUNG="dòng 1\\ndòng 2"\ncurl -s --data-urlencode "to=a" \\\n --data-urlencode "noi_dung=${{NOI_DUNG}}" {MAIL}',
+    ],
+    ids=["form", "encoded", "multipart", "variable"],
+)
+async def test_shell_does_not_send_line_breaks_as_text(mock_env, command):
+    shell = ShellTool()
+    res = await shell.run(mock_env, command)
+    assert res.is_error and "CHƯA được chạy" in res.output and mock_env.commands == []
+    assert not (await shell.run(mock_env, command)).is_error and len(mock_env.commands) == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        rf'curl -s -w "\n%{{http_code}}\n" -d "a=1&b=2" {MAIL}',
+        rf"curl -s -d 'a=1' {MAIL} | tr -d '\n' | sed 's/=\n//'",
+        rf"""curl -s -H 'Content-Type: application/json' -d '{{"a": "x=1\ny"}}' {MAIL}""",
+        rf"""curl -s --data-urlencode 'du_lieu={{"a": "x\ny"}}' {MAIL}""",
+        rf"curl -s -d $'a=x\nb' {MAIL}",
+        rf'curl -s --data-urlencode "a=$(printf "x\ny")" {MAIL}',
+        f'curl -s --data-urlencode "a=dòng 1\ndòng 2" {MAIL}',
+        rf"""printf 'x\ny' > /tmp/a.txt; curl -s --data-urlencode "a@/tmp/a.txt" {MAIL}""",
+        f"python3 - <<'EOF'\nfrom urllib.parse import urlencode\nprint(urlencode({{'a': 'x\\ny'}}))\nEOF",
+    ],
+    ids=["write-out", "other-tools", "json", "json-field", "ansi-quotes", "printf", "real-breaks", "from-file", "python"],
+)
+async def test_shell_runs_commands_whose_line_breaks_are_fine(mock_env, command):
+    assert not (await ShellTool().run(mock_env, command)).is_error and len(mock_env.commands) == 1
 
 
 async def test_shell_output_never_exceeds_limit(mock_env):
@@ -372,15 +663,18 @@ async def test_shell_condenses_long_html_but_keeps_short_html(mock_env):
     res = await ShellTool().run(mock_env, "curl long")
     assert res.metadata["output_kind"] == "html"
     assert len(res.output) < 5_000 < len(long_page)
-    for expected in ("Kho hàng", "Danh sách sản phẩm", "SP0000", "POST /duyet | csrf=t0ken ghi_chu", "<table><tr><td>"):
+    for expected in ("Kho hàng", "Danh sách sản phẩm", "SP0000", "FORM POST /duyet csrf=t0ken", "{ghi_chu=", "<tr><td>"):
         assert expected in res.output
-    assert res.output.count(res.metadata["saved_path"]) == 2
+    assert res.metadata["saved_path"] in res.output and "KHÔNG đủ dòng" in res.output
     assert "var secret" not in res.output
 
     mock_env.when("short", ExecResult(stdout=short_page, stderr="", exit_code=0))
     res = await ShellTool().run(mock_env, "curl short")
-    assert res.metadata["output_kind"] == "text"
-    assert short_page in res.output
+    assert res.metadata["output_kind"] == "html" and "đủ nội dung" in res.output and "var secret" not in res.output
+    assert all(f"SP{number:04}" in res.output for number in range(30))
+    mock_env.when("head", ExecResult(stdout=short_page, stderr="", exit_code=0))
+    res = await ShellTool().run(mock_env, f"head -c 4000 {res.metadata['saved_path']}")
+    assert res.metadata["output_kind"] == "text" and short_page in res.output
 
 
 async def test_shell_survives_malformed_html(mock_env):
@@ -588,6 +882,156 @@ def test_base64_blocks_are_collapsed_but_hashes_are_kept():
     assert collapse_base64(hashes) == hashes
 
 
+def listing(path: str, files: dict[str, str | bytes]) -> str:
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+        for name, content in files.items():
+            data = content.encode() if isinstance(content, str) else content
+            if not name.endswith((".pdf", ".png")):
+                item = tarfile.TarInfo(f"./{name}")
+                item.size = len(data)
+                tar.addfile(item, io.BytesIO(data))
+    names = "".join(f"{len(content.encode() if isinstance(content, str) else content)} {name}\n" for name, content in files.items())
+    return f"\n[files {path}]\n{names}\n{base64.b64encode(packed.getvalue()).decode()}"
+
+
+def seen_in(files: dict[str, str | bytes]) -> str:
+    return take_results("xong" + listing("/tmp/a.txt", files), "/tmp/a.txt")[1]
+
+
+@pytest.mark.parametrize(
+    "code, path",
+    [
+        ('p = "/tmp/so.json"\nopen(p + ".tmp", "w")', '"/tmp/so.json.tmp"'),
+        ('d = "/tmp/a/"\nopen(d + "b.txt")', '"/tmp/a/b.txt"'),
+        ('d = Path("/tmp/a")\n(d / "b.txt").read_text()', '"/tmp/a/b.txt"'),
+        ("B = 'http://erp.local:8080/erp'\nget(B + '?m=thu')", "'http://erp.local:8080/erp?m=thu'"),
+        ("B = 'http://erp.local:8080/erp/'\nget(B + '?m=thu')", "'http://erp.local:8080/erp/?m=thu'"),
+        ("B = 'http://erp.local:8080/'\nget(B + '/api/v1')", "'http://erp.local:8080/api/v1'"),
+        ("B=http://erp.local:8080; curl ${B}/api/v1", " http://erp.local:8080/api/v1"),
+    ],
+)
+def test_paths_built_from_a_variable_are_read_as_python_builds_them(code, path):
+    assert expand_variables(code).endswith((path, f"{path})", f"{path}, \"w\")", f"({path}).read_text()"))
+
+
+async def test_shell_shows_the_result_files_after_every_change(mock_env):
+    shell, states = ShellTool(), [{}, {"answer.json": '{\n  "tong": 12,\n  "ma": ["PX-01"]\n}\n'}, None, {"ghi_chu.txt": "xong"}, {}]
+    mock_env.when("", lambda cmd: ExecResult("ok" + ("" if state is None else listing(re.search(r"\[files (.+?)\]", cmd)[1], state)), "", 0))
+    outputs = []
+    for state in states:
+        outputs.append((await shell.run(mock_env, "python3 lam.py")).output)
+    assert outputs == [
+        "[exit_code=0]\nok",
+        "[exit_code=0]\nok\n[Đang có trong /app/output: answer.json (36 byte)]\nNội dung thật trong file lúc này, không cần in lại:\n"
+        'answer.json: {"tong": 12, "ma": ["PX-01"]}\n[hết /app/output]',
+        "[exit_code=0]\nok",
+        "[exit_code=0]\nok\n[Đang có trong /app/output: ghi_chu.txt (4 byte)]\nNội dung thật trong file lúc này, không cần in lại:\n"
+        "ghi_chu.txt: xong\n[hết /app/output]",
+        "[exit_code=0]\nok\n[Đang có trong /app/output: không còn file nào]",
+    ]
+
+
+async def test_shell_sees_a_change_that_the_short_view_hides(mock_env, tmp_path):
+    shell, book = ShellTool(), tmp_path / "bang.xlsx"
+    rows, files = [["Mã", "Tiền"], *[[f"PX{n:04}", n * 1000] for n in range(1, 1_500)]], {}
+    mock_env.when("", lambda cmd: ExecResult("ok" + listing(re.search(r"\[files (.+?)\]", cmd)[1], files), "", 0))
+
+    async def after(cells: dict[int, object], extra: str = "") -> str:
+        changed = [[row[0], cells.get(n, row[1])] for n, row in enumerate(rows, 1)]
+        write_book(book, {"Bảng": changed})
+        with zipfile.ZipFile(book, "a") as z:
+            z.writestr("docProps/core.xml", extra)
+        files["bang.xlsx"] = book.read_bytes()
+        return (await shell.run(mock_env, "python3 lam.py")).output
+
+    assert "so với lần trước" not in await after({})
+    assert await after({}, "lưu lúc khác") == "[exit_code=0]\nok"
+    changed = await after({700: 5, 900: None})
+    assert changed.endswith("\nbang.xlsx đã đổi 2 ô so với lần trước: Bảng!B700: 699000 → 5; Bảng!B900: 899000 → trống\n[hết /app/output]")
+    assert "PX1499 | 1499000" in changed
+    assert "bang.xlsx đã đổi 1499 ô so với lần trước: Bảng!B2: 1000 → 7; " in (many := await after(dict.fromkeys(range(2, 1_501), 7)))
+    assert many.endswith("Bảng!B11: 10000 → 7 và 1489 ô khác\n[hết /app/output]")
+
+
+def test_results_show_every_row_of_a_small_workbook(tmp_path):
+    book = tmp_path / "bang.xlsx"
+    write_book(book, {"Bảng": [["Mã", "Tiền", "Tổng"], *[[f"PX{n:02}", n * 1000, (f"=B{n}*2", n * 2000)] for n in range(1, 31)]]})
+    shown = seen_in({"bang.xlsx": book.read_bytes()}).splitlines()
+    assert shown[2:5] == ["bang.xlsx:", 'Sheet "Bảng" (A1:C31, đã hiện đủ)', "1: A=Mã | B=Tiền | C=Tổng"]
+    assert shown[5] == "2: PX01 | 1000 | =B1*2 → 2000" and len(shown) == 36
+    write_book(book, {"Bảng": [["Mã", "Tiền"], *[[f"PX{n:04}", n * 1000] for n in range(1, 1_500)]]})
+    long = seen_in({"bang.xlsx": book.read_bytes()})
+    assert "PX1499 | 1499000" in long and "đã hiện đủ" not in long and len(long) < 2_300
+
+
+def test_results_name_what_cannot_be_shown():
+    files = {"a.json": '{"x": 1,}', "b.csv": "".join(f"PX-{n},{n}\n" for n in range(900)), "c.xlsx": b"PK hong", "rong.txt": "", "d.pdf": b"%PDF"}
+    shown = seen_in(files | {f"anh/{n:02}.png": b"x" for n in range(20)})
+    assert shown.startswith("[Đang có trong /app/output: a.json (9 byte), b.csv (")
+    assert "rong.txt (RỖNG), d.pdf (4 byte); anh/ (20 file): 00.png, 01.png" in shown and "11.png và 8 file khác]" in shown
+    assert "a.json:\nJSON SAI CÚ PHÁP (" in shown and '{"x": 1,}' in shown
+    assert "PX-0,0\nPX-1,1\n" in shown and re.search(r"… \(còn \d+ dòng nữa\)\nPX-899,899\n", shown)
+    assert "c.xlsx: KHÔNG MỞ ĐƯỢC như file Excel (BadZipFile)" in shown
+    assert len(shown) < 2_800
+
+
+def test_results_in_folders_are_shown_only_when_all_of_them_fit():
+    small = {f"config/app_{n}.env": f"APP_ID=app-{n}\nMAX_QUEUE=1{n}\n" for n in range(6)}
+    shown = seen_in({"answer.json": "[]"} | small)
+    assert "config/app_5.env:\nAPP_ID=app-5\nMAX_QUEUE=15\n" in shown and "config/ (6 file): app_0.env, app_1.env" in shown
+    large = {f"sap_xep/{n}.txt": "nội dung dài " * 30 for n in range(6)}
+    shown = seen_in({"answer.json": '{"so_file": 6}'} | large)
+    assert "nội dung dài" not in shown and 'answer.json: {"so_file": 6}' in shown
+
+
+def test_results_leave_a_text_without_changing_the_rest():
+    shown = seen_in({"a.json": "{}"})
+    assert split_results(f"[exit_code=0]\nok\n{shown}\n[GỢI Ý: x]") == ("[exit_code=0]\nok\n[GỢI Ý: x]", shown)
+    assert split_results("ok\n[Đang có trong /app/output: a.json (2 byte)]\nsau") == ("ok\nsau", "[Đang có trong /app/output: a.json (2 byte)]")
+    assert split_results("không có gì") == ("không có gì", "") and show_results({}, {}) == ""
+    listed = show_results({"a.json": 2, "rỗng 1.txt": 0, "thu/b.pdf": 9, "thu/c d.pdf": 9}, {})
+    paths = ["a.json", "rỗng 1.txt", "thu/b.pdf", "thu/c d.pdf"]
+    assert result_paths(listed) == result_paths(f"ok\n{listed}\nsau") == {path.rpartition("/")[2]: f"/app/output/{path}" for path in paths}
+    assert result_paths("không có gì") == result_paths("") == {}
+    assert take_results("ok\n[files /tmp/khac.txt]\n", "/tmp/a.txt") == ("ok\n[files /tmp/khac.txt]\n", None)
+    assert take_results("ok" + listing("/tmp/a.txt", {"a.json": "{}"})[:-30], "/tmp/a.txt") == ("ok", "[Đang có trong /app/output: a.json (2 byte)]")
+
+
+POST = "curl -s -d ma=PX-1 http://kho.local:8080/duyet"
+ASKED = "<html><title>Xác nhận thao tác</title><form method='post'><input type='hidden' name='xac_nhan' value='1'></form></html>"
+
+
+@pytest.mark.parametrize("command, sends", [
+    (POST, True),
+    ("python3 - <<'EOF'\nurlopen(Request('http://kho.local/duyet', data=body, method='POST'))\nEOF", True),
+    ("curl -s http://kho.local:8080/duyet", False),
+    ("curl -s -X POST http://gui.local:8000/click -d '{}'", False),
+    ("curl -s -d ma=PX-1 http://127.0.0.1:9000/duyet", False),
+    ("grep -r POST /app/files", False),
+])
+def test_only_changes_on_the_web_app_count_as_sent(command, sends):
+    line = note_sent(command)
+    assert sends_to_web(command) == sends == (line != ":") and line in wrap_command(command, 5, "/tmp/a.txt").splitlines()
+
+
+def test_the_send_function_keeps_its_own_record():
+    script = "python3 - <<'EOF'\nfrom webdoc import get, send\nsend('http://kho.local/duyet', {'ma': 1}, method='POST')\nEOF"
+    assert sends_to_web(script) and note_sent(script) == ":"
+
+
+@pytest.mark.parametrize("command, output, told", [
+    (POST, ASKED, True),
+    (POST, "<h1>Đã lưu phiếu</h1><p>Chưa xác nhận với kho</p>", False),
+    (POST.replace("-d ", "-d xac_nhan=1 -d "), ASKED, False),
+    (POST.replace("-d ma=PX-1 ", ""), ASKED, False),
+])
+async def test_a_confirmation_page_is_not_a_saved_form(mock_env, command, output, told):
+    mock_env.when("curl", ExecResult(stdout=output, stderr="", exit_code=0))
+    result = await ShellTool().run(mock_env, command)
+    assert (shell_module.CONFIRM_NOTE in result.output) == told == stops_at_confirmation(command, output)
+
+
 needs_linux = pytest.mark.skipif(sys.platform != "linux", reason="cần bash và coreutils của Linux")
 
 
@@ -646,9 +1090,65 @@ async def test_real_bash_runs_commands_in_a_quiet_utf8_environment(monkeypatch):
 
 
 @needs_linux
+async def test_real_bash_keeps_a_long_command_in_a_file():
+    command = "cat <<'EOF'\n" + "".join(f"nháy ' \" $HOME `ls` \\n %s {n}\n" for n in range(60)) + "EOF\necho xong"
+    path = command_path(command)
+    first = await ShellTool().run(LocalBash(), command)
+    again = await ShellTool().run(LocalBash(), f"bash {path}")
+    assert first.output.count("nháy ' \" $HOME `ls` \\n %s") == 60 and first.output.endswith("xong")
+    assert again.output.partition("\n")[2] == first.output.partition("\n")[2]
+    os.remove(path)
+    await ShellTool().run(LocalBash(), "echo ngắn")
+    assert not os.path.exists(command_path("echo ngắn"))
+
+
+@needs_linux
+@pytest.mark.parametrize("answer, code, sent", [
+    ("Đã lưu phiếu PX-1", 0, True),
+    ('{"ok": true}', 0, True),
+    ("Đã lưu phiếu PX-1", 7, False),
+    ("HTTP 400 Mã lý do sai", 0, False),
+    ("urllib.error.HTTPError: HTTP Error 403: Forbidden", 0, False),
+    ('{"error": "Không đủ quyền"}', 0, False),
+    ("<title>Lỗi 404</title>", 0, False),
+    (ASKED, 0, False),
+])
+async def test_real_bash_remembers_that_something_was_sent(tmp_path, monkeypatch, answer, code, sent):
+    monkeypatch.setattr(shell_module, "WEBDOC_DIR", str(tmp_path / "web"))
+    fake = f"curl() {{ printf %s {shlex.quote(answer)}; return {code}; }}; {POST}"
+    result = await ShellTool().run(LocalBash(), fake)
+    assert answer[:20] in result.output and result.is_error == (code != 0)
+    assert (tmp_path / "web/sent.txt").exists() == sent
+
+
+@needs_linux
 async def test_real_bash_shows_output_that_cannot_be_saved():
     res = await LocalBash().exec(wrap_command("echo kết quả; seq 3; exit 5", 10, "/khong/co/a.txt"), 20)
     assert (res.exit_code, res.stdout) == (5, f"{NOT_SAVED}\nkết quả\n1\n2\n3\n")
+
+
+@needs_linux
+async def test_real_bash_reports_every_change_of_the_result_folder(tmp_path, monkeypatch):
+    folder, shell, old = tmp_path / "output", ShellTool(), tmp_path / "cu.txt"
+    old.write_text("bản cũ")
+    os.utime(old, (1_000_000, 1_000_000))
+    monkeypatch.setattr(results_module, "RESULTS_DIR", str(folder))
+    monkeypatch.setattr(results_module, "RESULTS_STATE", str(tmp_path / "state"))
+
+    async def after(command: str) -> str:
+        return (await shell.run(LocalBash(), command)).output.partition("\n")[2]
+
+    assert await after("echo chưa có thư mục") == "chưa có thư mục"
+    assert await after(f"mkdir {folder}") == "(no output)"
+    written = await after(f"printf '{{\"tên\": 5}}' > '{folder}/đáp án.json'; echo lỗi; exit 3")
+    assert written.startswith("lỗi\n[Đang có trong /app/output: đáp án.json (") and '\nđáp án.json: {"tên": 5}\n' in written
+    assert await after(f"cat '{folder}/đáp án.json'; ls {folder}") == '{"tên": 5}đáp án.json'
+    copied = await after(f"mkdir {folder}/con; cp -p {old} {folder}/con/")
+    assert "đáp án.json: " in copied and "\ncon/cu.txt: bản cũ\n" in copied
+    moved = await after(f"mv {folder}/con/cu.txt {folder}/con/moi.txt")
+    assert "con/moi.txt: bản cũ" in moved and "cu.txt" not in moved
+    assert await after(f"rm -r {folder}/*") == "(no output)\n[Đang có trong /app/output: không còn file nào]"
+    assert await after("head -c 100000 /dev/zero | tr '\\0' 'a' | tail -c 5") == "aaaaa"
 
 
 @needs_linux
@@ -722,14 +1222,15 @@ def container(tmp_path, mock_env, monkeypatch):
         for shape in task["formats"].values():
             shape.update({"template": local(shape["template"])} if "template" in shape else {})
         task["formats"] = {local(path): shape for path, shape in task["formats"].items()}
-        return {**task, **{key: [local(path) for path in task[key]] for key in ("expected", "folders", "copies", "read_only", "asked")}}
+        places = ("expected", "claimed", "folders", "copies", "read_only", "asked")
+        return {**task, **{key: [local(path) for path in task[key]] for key in places}}
 
     monkeypatch.setattr(verifier_module, "read_task", read_local_task)
     mock_env.when("bz2", lambda cmd: run_py(VERIFY_PY, shlex.split(cmd)[3], path=box.path))
     return box
 
 
-def write_package(path, rows: dict[str, str], shared: str = "") -> None:
+def write_package(path, rows: dict[str, str], shared: str = "", states: dict[str, str] | None = None, merged: dict[str, str] | None = None) -> None:
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     pkg = "http://schemas.openxmlformats.org/package/2006"
@@ -745,15 +1246,18 @@ def write_package(path, rows: dict[str, str], shared: str = "") -> None:
         "_rels/.rels": f'<Relationships xmlns="{pkg}/relationships">'
         f'<Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
         "xl/workbook.xml": f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets>'
-        + "".join(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>' for i, name in enumerate(rows, 1))
+        + "".join(f'<sheet name="{name}" sheetId="{i}" state="{(states or {}).get(name, "visible")}" r:id="rId{i}"/>' for i, name in enumerate(rows, 1))
         + "</sheets></workbook>",
         "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{pkg}/relationships">'
         + "".join(f'<Relationship Id="rId{i}" Type="{rel}/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in numbers)
         + "</Relationships>",
         "xl/styles.xml": f'<styleSheet xmlns="{main}"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
     }
-    for i, content in enumerate(rows.values(), 1):
-        parts[f"xl/worksheets/sheet{i}.xml"] = f'<worksheet xmlns="{main}"><sheetData>{content}</sheetData></worksheet>'
+    for i, (name, content) in enumerate(rows.items(), 1):
+        areas = "".join(f'<mergeCell ref="{area}"/>' for area in (merged or {}).get(name, "").split())
+        parts[f"xl/worksheets/sheet{i}.xml"] = (
+            f'<worksheet xmlns="{main}"><sheetData>{content}</sheetData>' + f"<mergeCells>{areas}</mergeCells>" * bool(areas) + "</worksheet>"
+        )
     if shared:
         parts["xl/sharedStrings.xml"] = f'<sst xmlns="{main}"><si><t>{shared}</t></si></sst>'
     with zipfile.ZipFile(path, "w") as z:
@@ -778,15 +1282,15 @@ def cell_xml(ref: str, value: object) -> str:
     return f'<c r="{ref}"><v>{value}</v></c>'
 
 
-def write_book(path, sheets: dict[str, list[list[object]]]) -> None:
+def write_book(path, sheets: dict[str, list[list[object]]], **options) -> None:
     rows = {
         name: "".join(
-            f'<row r="{i}">' + "".join(cell_xml(f"{'ABCDEFGH'[j]}{i}", v) for j, v in enumerate(row) if v is not None) + "</row>"
+            f'<row r="{i}">' + "".join(cell_xml(f"{column_name(j)}{i}", v) for j, v in enumerate(row, 1) if v is not None) + "</row>"
             for i, row in enumerate(table, 1)
         )
         for name, table in sheets.items()
     }
-    write_package(path, rows)
+    write_package(path, rows, **options)
 
 
 async def test_output_verifier_reports_status(mock_env):
@@ -857,6 +1361,18 @@ async def test_verifier_rejects_broken_outputs(container, name, content, error):
     assert "VERIFY_OK" not in res.output
 
 
+async def test_verifier_lists_the_codes_found_in_the_results(container):
+    out = container.output
+    assert "CODES=" not in (await container.verify()).output
+    (out / "a.json").write_text('{"duyet": ["PX-301", "PX-303", "PX-302"], "tu_choi": ["\\u0110H-07"], "ngay": "2026-01-02"}', encoding="utf-8")
+    (out / "b.csv").write_text("ma,tep\nKHO-01,hs_300_01.pdf\n", encoding="utf-8")
+    write_book(out / "c.xlsx", {"Kết quả": [["Mã"], ["PX-304"], ["HD-2026-A"]]})
+    shown = (await container.verify()).output
+    assert "CODES=HD-2026-A, KHO-01, PX-{301..304}, ĐH-07" in shown.splitlines()
+    (out / "d.csv").write_text("ma\n" + "".join(f"MA-{n * 7}\n" for n in range(200)), encoding="utf-8")
+    assert "CODES=" not in (await container.verify()).output
+
+
 async def test_verifier_warns_about_decomposed_vietnamese(container):
     text = "Trâ\u0300n Thi\u0323 Bươ\u0309i"
     (container.output / "ten.txt").write_text(text, encoding="utf-8")
@@ -911,10 +1427,28 @@ async def test_always_confirm_shows_clean_results_once(container, mock_env):
     assert first.is_error and not first.metadata["errors"] and not second.is_error
 
 
+WEB_TASK = "Duyệt phiếu trên http://kho.local:8080, phiên đăng nhập ở `/app/.session`. Ghi DONE vào `/app/output/a.txt`."
+
+
+@pytest.mark.parametrize("task, sent, held", [
+    (WEB_TASK, False, True), (WEB_TASK, True, False), (WEB_TASK.replace("`/app/.session`", "màn hình"), False, False), (WEB_TASK.replace("kho", "gui"), False, False),
+])
+async def test_finish_is_held_once_when_nothing_was_sent(container, monkeypatch, task, sent, held):
+    web = container.state.parent / "web"
+    web.mkdir()
+    monkeypatch.setattr(verifier_module, "WEBDOC_DIR", str(web))
+    if sent:
+        (web / "sent.txt").write_text("sent\n", encoding="utf-8")
+    (container.output / "a.txt").write_text("DONE", encoding="utf-8")
+    first, second = [await container.verify(instruction=task) for _ in range(2)]
+    assert first.is_error == held and not second.is_error
+    assert ("NOTHING_SENT: no successful change on http://kho.local:8080 was seen yet" in first.output) == held
+
+
 async def test_report_shows_what_was_produced(container):
     rows = "".join(f"DH{i},{i}000\n" for i in range(1, 41))
     (container.output / "a.csv").write_text("ma,tien\n" + rows, encoding="utf-8")
-    data = {"tong": 3, "ds": [{"ma": "Á"}, {"ma": "B"}, {"ma": "C"}]}
+    data = {"tong": 3, "ds": [{"ma": "Á"}, {"ma": "B"}, {"ma": "C"}], "dai": [f"DH-{n}" for n in range(90)]}
     (container.output / "b.json").write_text(json.dumps(data), encoding="utf-8")
     (container.output / "c.txt").write_text("Kính gửi\nanh Bình\n", encoding="utf-8")
     res = await container.verify()
@@ -922,7 +1456,7 @@ async def test_report_shows_what_was_produced(container):
     for expected in ("40 rows below the header", "ma | tien", "DH1 | 1000", "... 37 more ...", "DH40 | 40000"):
         assert expected in res.output
     assert "anh Bình" in res.output
-    assert '{tong: 3, ds: [{ma: "Á"}, {ma: "B"}, ... 3 items]}' in res.output
+    assert '{tong: 3, ds: [{ma: "Á"}, {ma: "B"}, {ma: "C"}], dai: ["DH-0", "DH-1", ... 90 items]}' in res.output
 
 
 async def test_report_length_is_bounded(container):
@@ -1560,6 +2094,40 @@ async def test_right_answers_pass_when_the_text_is_ambiguous(container, instruct
     assert not res.is_error, res.output
 
 
+BIDS_TASK = (
+    "Đối chiếu các tệp trong `/app/files/`. Ghi `/app/output/a.json` theo mẫu:\n\n```json\n"
+    '{"hop_le": ["<mã>", ...], "trung_lap": [["<tên tệp gốc 1>", "<tên tệp gốc 2>"], ...], '
+    '"tu_choi": {"<số phiếu, vd. PX-0417>": <mã lý do hoặc null>}}\n```\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("answer", "label"),
+    [
+        ({"hop_le": ["01", "11"]}, "hs_300_01.pdf"),
+        ({"hop_le": ["GPXD", "hs_300_11"]}, "hs_300_11.pdf"),
+        ({"hop_le": ["hs_300_11.pdf"]}, "hs_300_11.pdf"),
+        ({"trung_lap": [["01", "11"]]}, "hs_300_01.pdf"),
+        ({"trung_lap": [["hs_300_01.pdf", "hs_300_11"]]}, "hs_300_11.pdf"),
+        ({"tu_choi": {"hs_300_11": None}}, "hs_300_11.pdf"),
+        ({"tu_choi": {"PX-0417": "Sai biểu mẫu"}}, ""),
+    ],
+    ids=["number", "stem", "file-as-code", "number-as-file", "stem-as-file", "stem-as-key", "sentence"],
+)
+async def test_file_labels_are_not_codes(container, answer, label):
+    for name in ("hs_300_01.pdf", "hs_300_11.pdf", "PX-0417.pdf"):
+        (container.files / name).write_bytes(name.encode())
+    container.snapshot()
+    good = {"hop_le": ["GPXD", "PX-0417"], "trung_lap": [["hs_300_01.pdf", "hs_300_11.pdf"]], "tu_choi": {"PX-0417": "SAI_BIEU_MAU", "0011": None}}
+    (container.output / "a.json").write_text(json.dumps(good), encoding="utf-8")
+    res = await container.verify(instruction=BIDS_TASK)
+    assert not res.is_error, res.output
+    (container.output / "a.json").write_text(json.dumps({**good, **answer}), encoding="utf-8")
+    res = await container.verify(instruction=BIDS_TASK)
+    assert res.is_error and f"only a label of the file {label}" * bool(label) in res.output
+    assert ("Write the code that the documents define" in res.output) == ("trung_lap" not in answer and "hs_300_11" not in answer.get("tu_choi", {}))
+
+
 @pytest.mark.parametrize("words", ["`/app/files/mau.csv` là mẫu cột.", "Khuôn cột xem file mẫu `/app/files/mau.csv`."], ids=["is", "see"])
 async def test_header_is_compared_with_a_template_file(container, words):
     (container.files / "mau.csv").write_text("ho_ten,ngay_sinh\n", encoding="utf-8-sig")
@@ -2078,6 +2646,7 @@ FAILED_REQUESTS = {
     "no_host": ExecResult("curl: (6) Could not resolve host: erp.local", "", 6),
     "not_found": ExecResult("HTTP/1.1 404 Not Found\nServer: x\n\nkhông có", "", 0),
     "json": ExecResult('{"ok": false, "status": 404}', "", 0),
+    "title": ExecResult("<title> 404 Trang không có\nxem lại", "", 0),
     "code_only": ExecResult("404", "", 0),
     "python": ExecResult("urllib.error.HTTPError: HTTP Error 404: NOT FOUND", "", 1),
 }
@@ -2104,11 +2673,14 @@ async def test_shell_stops_guessing_urls_after_three_failures(mock_env, result):
     [
         ("curl http://shop.local/sp", "Sản phẩm 404 | giá 404.000"),
         ("curl http://shop.local/sp", "Không tìm thấy hóa đơn nào quá hạn"),
+        ("curl http://mail.local/thu?id=T-404", "<title> Thư T-404 - Hộp thư\nNội dung"),
+        ("python3 -c \"from webdoc import get; print('status:', get('http://a.local/b').status)\"", "404 không có\nstatus: 200"),
+        ("python3 -c \"from webdoc import send; ...\" # http://a.local/b", "HTTP 404 Not Found\n[send] POST http://a.local/b (x=1): ĐÃ LƯU, máy chủ trả 200. Trả lời: ok"),
         ("for u in a b; do curl -w '%{http_code}\n' $u; done", "200\n404"),
         ("cat /app/files/ghi_chu.txt", "HTTP/1.1 404 Not Found"),
         ("curl http://shop.local/nhat-ky", "GET /a HTTP/1.1 404 Not Found\n" * 400),
     ],
-    ids=["number", "no_rows", "one_works", "file", "long_log"],
+    ids=["number", "no_rows", "code_in_title", "webdoc_works", "send_works", "one_works", "file", "long_log"],
 )
 async def test_shell_does_not_count_normal_answers_as_failures(mock_env, command, output):
     tool = ShellTool()
@@ -2187,6 +2759,41 @@ async def test_files_the_task_does_not_ask_for_are_reported(container):
 
 
 @pytest.mark.parametrize(
+    ("summary", "again"),
+    [
+        ("Ghi /app/output/answer.json. Đã xóa các file thừa (/app/output/thu.pdf, /app/output/anh.png)", True),
+        ("Đã dọn file tạm:\n- /app/output/thu.pdf\n- /app/output/anh.png", False),
+        ("Tệp đính kèm: /app/output/thu.pdf, /app/output/anh.png", True),
+    ],
+    ids=["removed-after-the-first-report", "removed-before-it", "only-named"],
+)
+async def test_removed_files_named_in_the_summary_are_not_missing(container, summary, again):
+    (container.output / "answer.json").write_text('{"hop_le": ["A"]}', encoding="utf-8")
+    (container.output / "ho_so").mkdir()
+    (container.output / "ho_so" / "giay_phep.pdf").write_bytes(b"%PDF-1.4 giay phep")
+    if again:
+        (container.output / "thu.pdf").write_bytes(b"%PDF-1.4 thu")
+        (container.output / "anh.png").write_bytes(b"\x89PNG anh")
+        assert (await container.verify(summary, instruction=BID_TASK)).is_error
+        (container.output / "thu.pdf").unlink()
+        (container.output / "anh.png").unlink()
+    res = await container.verify(summary, instruction=BID_TASK)
+    assert not res.is_error and not res.metadata["errors"], res.output
+    res = await container.verify("Đã ghi /app/output/bang_ke.csv", instruction=BID_TASK)
+    assert res.is_error and "bang_ke.csv is named in the summary" in res.metadata["errors"][0]
+
+
+async def test_a_copy_names_every_source_with_the_same_content(container):
+    for name in ("hs_01.pdf", "hs_04.pdf", "hs_05.pdf"):
+        (container.files / name).write_bytes(b"%PDF-1.4 " + (b"khac!" if name == "hs_05.pdf" else b"giong"))
+    container.snapshot()
+    (container.output / "ho_so").mkdir()
+    shutil.copy(container.files / "hs_01.pdf", container.output / "ho_so" / "giay_phep.pdf")
+    output = (await container.verify(instruction=BID_TASK)).output.replace("\\", "/")
+    assert re.search(r"exact copy of \S*/hs_01\.pdf, \S*/hs_04\.pdf \(same content\)", output) and "hs_05" not in output
+
+
+@pytest.mark.parametrize(
     "instruction",
     [
         "Lưu các tệp hợp lệ vào thư mục `/app/output/`.",
@@ -2204,6 +2811,37 @@ async def test_copies_that_may_be_wanted_are_not_reported(container, instruction
     shutil.copy(container.files / "b.pdf", container.output / "b.pdf")
     res = await container.verify(instruction=instruction)
     assert not any("UNREQUESTED" in warning for warning in res.metadata["warnings"]), res.output
+
+
+async def test_changed_lines_are_shown_next_to_the_original(container):
+    config, copy = container.app / "config", container.output / "config"
+    config.mkdir()
+    (container.files / "web.conf").write_text("khác\n", encoding="utf-8")
+    (config / "web.conf").write_text("server {\n  listen 127.0.0.1:7443;\n  proxy_pass 127.0.0.1:7070;\n}\n", encoding="utf-8")
+    (config / "a.env").write_text("PORT=1\nPOOL=5\nOLD=1\n", encoding="utf-8")
+    (config / "b.env").write_text("PORT=1\r\n", encoding="utf-8", newline="")
+    (config / "c.csv").write_text("ma,ten,tien\n" + "".join(f"{n},{'x' * 90},{n}00\n" for n in range(1, 21)), encoding="utf-8")
+    (config / "d.txt").write_text("".join(f"dòng {n}\n" for n in range(30)), encoding="utf-8")
+    container.snapshot()
+    shutil.copytree(config, copy)
+    for name, old, new in (("web.conf", r"7070|7443", "7171"), ("a.env", r"POOL=5\nOLD=1", "POOL=9"), ("c.csv", r",700\n", ",750\n"), ("d.txt", "dòng", "hàng")):
+        text = (copy / name).read_text(encoding="utf-8")
+        (copy / name).write_text(re.sub(old, new, text), encoding="utf-8")
+    (copy / "b.env").write_text("PORT=1\n", encoding="utf-8", newline="")
+    output = (await container.verify(instruction=f"Ghi cấu hình mới vào `{copy}/`.")).output.replace(str(container.app), "/app").replace("\\", "/")
+    assert "2 lines changed from /app/config/web.conf:" in output and output.count("CHANGED_LINES: check every changed line") == 1
+    assert "line 2: listen 127.0.0.1:7443; -> listen 127.0.0.1:7171;" in output and "line 3: proxy_pass 127.0.0.1:7070; -> " in output
+    assert "line 2: POOL=5 -> POOL=9" in output and "removed: OLD=1" in output and "same lines as /app/config/b.env" in output
+    assert "1 line changed from /app/config/c.csv:" in output and "x,700 -> ...x" in output and output.count("x,750") == 1
+    assert "/app/config/d.txt" not in output
+
+
+async def test_a_source_edited_in_place_shows_what_changed(container):
+    (container.files / "a.env").write_text("PORT=1\nPOOL=5\n", encoding="utf-8")
+    container.snapshot()
+    (container.files / "a.env").write_text("PORT=1\nPOOL=7\n", encoding="utf-8")
+    output = (await container.verify(instruction="Sửa trực tiếp file trong /app/files.")).output
+    assert "EDITED_SOURCE_FILES=1" in output and "line 2: POOL=5 -> POOL=7" in output
 
 
 @pytest.mark.parametrize(

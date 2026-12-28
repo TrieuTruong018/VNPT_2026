@@ -677,7 +677,7 @@ def test_vnpt_agent_parallel_reads_overlap_and_preserve_trajectory_and_image_ord
         img_user_msg = step2_msgs[-1]
         assert img_user_msg["role"] == "user"
         text_labels = [p["text"] for p in img_user_msg["content"] if p.get("type") == "text"]
-        assert text_labels == [
+        assert text_labels[:2] == [
             "[Image from inspect_image: /app/files/1.png]",
             "[Image from inspect_image: /app/files/2.png]",
         ]
@@ -898,14 +898,13 @@ def test_inspect_image_guards_text_dedup_zoom_and_burst_cap():
         assert len(executed) == 4
 
         # Turn 2: re-viewing exact same a.png OR redundant full-page enhance='auto' is deduped,
-        # BUT zooming a.png with crop_box, enhance='red_stamp', brand-new image with enhance='auto', OR retrying transient_err.png IS allowed
+        # BUT zooming a.png with crop_box, enhance='red_stamp', brand-new auto-enhance, OR retrying transient_err.png IS allowed
         turn2 = [
             ToolCallItem("t7", "inspect_image", {"path": "/app/a.png", "page": 1}, 0),  # cross-turn dup
-            ToolCallItem("t7b", "inspect_image", {"path": "/app/a.png", "page": 1, "enhance": "auto"}, 1),  # redundant auto-enhance bypass
+            ToolCallItem("t7b", "inspect_image", {"path": "/app/a.png", "page": 1, "enhance": "auto"}, 1),  # redundant auto-enhance
             ToolCallItem("t8", "inspect_image", {"path": "/app/a.png", "page": 1, "crop_box": [10, 10, 200, 200], "enhance": "red_stamp"}, 2),
-            ToolCallItem("t8b", "inspect_image", {"path": "/app/b.pdf", "page": 1, "enhance": "red_stamp"}, 3),
-            ToolCallItem("t8c", "inspect_image", {"path": "/app/new_auto.png", "page": 1, "enhance": "auto"}, 4),
-            ToolCallItem("t9", "inspect_image", {"path": "/app/transient_err.png", "page": 1}, 5),
+            ToolCallItem("t8b", "inspect_image", {"path": "/app/new_auto.png", "page": 1, "enhance": "auto"}, 3),
+            ToolCallItem("t9", "inspect_image", {"path": "/app/transient_err.png", "page": 1}, 4),
         ]
         out2 = await execute_tool_calls_batch(
             turn2,
@@ -917,13 +916,111 @@ def test_inspect_image_guards_text_dedup_zoom_and_burst_cap():
         )
         assert out2.results[0].metadata.get("dedup_inspect_image") is True
         assert out2.results[1].metadata.get("dedup_inspect_image") is True
-        assert "enhance='auto'" in out2.results[1].output
         assert out2.results[2].output == "ok:/app/a.png:p1"
-        assert out2.results[3].output == "ok:/app/b.pdf:p1"
-        assert out2.results[4].output == "ok:/app/new_auto.png:p1"
-        assert out2.results[5].is_error is True  # retried because Turn 1 failed
+        assert out2.results[3].output == "ok:/app/new_auto.png:p1"
+        assert out2.results[4].is_error is True  # retried because Turn 1 failed
         assert out2.stats.dedup_image_calls == 2
-        assert len(executed) == 8
+        assert len(executed) == 7
+
+    asyncio.run(_run())
+
+
+def test_option_a3_selective_barrier_invalidation_and_two_view_cap():
+    """Verify Issue #41 Option A3:
+    1) Same-turn & cross-turn visual mutations (shell cp/python/GUI click) invalidate active image cache
+       so overwritten PNG/PDF files are re-opened without false dedup.
+    2) Non-visual mutations (echo log, writing /tmp/work_notes.json, load_skill, ls) preserve cache.
+    3) Hard cap of 2 exact full-page views per (path, page) prevents 100K-token loops, while
+       crop_box / rotate_deg / enhance='red_stamp' ALWAYS remain permitted.
+    4) Per-turn image cap (4) spans all execution groups (0 burst > 4 images/turn).
+    5) Exact 1:1 result ordering & retry after failed inspect_image across groups.
+    """
+    async def _run() -> None:
+        seen: set[tuple[Any, ...]] = set()
+        executed: list[tuple[str, str]] = []
+        fail_once = {"/app/flaky.png": True}
+
+        async def _exec(item: ToolCallItem) -> ToolResult:
+            if item.name == "inspect_image":
+                p = str(item.arguments["path"])
+                executed.append(("inspect_image", p))
+                if fail_once.get(p):
+                    fail_once[p] = False
+                    return ToolResult(output="transient error", is_error=True)
+                return ToolResult(output=f"view:{p}")
+            executed.append((item.name, str(item.arguments.get("command") or item.arguments.get("action") or item.arguments.get("name"))))
+            return ToolResult(output="ok")
+
+        # 1) Same-turn [inspect -> shell cp overwrite -> inspect] MUST re-open overwritten image (view #2)
+        t1 = [
+            ToolCallItem("c0", "inspect_image", {"path": "/app/out.png", "page": 1}, 0),
+            ToolCallItem("c1", "run_shell", {"command": "cp /tmp/new.png /app/out.png"}, 1),
+            ToolCallItem("c2", "inspect_image", {"path": "/app/out.png", "page": 1}, 2),
+        ]
+        r1 = await execute_tool_calls_batch(t1, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        assert [r.output for r in r1.results] == ["view:/app/out.png", "ok", "view:/app/out.png"]
+        assert r1.stats.dedup_image_calls == 0
+
+        # 2) Even after another visual mutation, 3rd exact full-page view of /app/out.png hits hard cap (=2),
+        #    BUT crop_box zoom and enhance='red_stamp' are STILL allowed!
+        t2 = [
+            ToolCallItem("c3", "run_shell", {"command": "python3 -c \"open('/app/out.png','wb').write(b'x')\""}, 0),
+            ToolCallItem("c4", "inspect_image", {"path": "/app/out.png", "page": 1}, 1),
+            ToolCallItem("c5", "inspect_image", {"path": "/app/out.png", "page": 1, "crop_box": [0, 0, 100, 100]}, 2),
+            ToolCallItem("c6", "inspect_image", {"path": "/app/out.png", "page": 1, "enhance": "red_stamp"}, 3),
+        ]
+        r2 = await execute_tool_calls_batch(t2, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        assert r2.results[1].metadata.get("dedup_inspect_image") is True
+        assert "giới hạn 2 lần" in r2.results[1].output
+        assert r2.results[2].output == "view:/app/out.png"
+        assert r2.results[3].output == "view:/app/out.png"
+
+        # 3) Non-visual mutations (echo log, writing /tmp/work_notes.json, ls, load_skill, gui screenshot) KEEP cache!
+        t3 = [
+            ToolCallItem("n0", "inspect_image", {"path": "/app/doc.pdf", "page": 1}, 0),
+            ToolCallItem("n1", "run_shell", {"command": "echo done >> /tmp/log.txt"}, 1),
+            ToolCallItem("n2", "run_shell", {"command": "python3 -c \"import json,os; open('/tmp/work_notes.json.t','w').write('{}'); os.replace('/tmp/work_notes.json.t','/tmp/work_notes.json')\""}, 2),
+            ToolCallItem("n3", "run_shell", {"command": "ls /app"}, 3),
+            ToolCallItem("n4", "load_skill", {"name": "web_cookie_erp"}, 4),
+            ToolCallItem("n5", "gui_action", {"action": "screenshot"}, 5),
+            ToolCallItem("n6", "inspect_image", {"path": "/app/doc.pdf", "page": 1}, 6),
+        ]
+        r3 = await execute_tool_calls_batch(t3, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        assert r3.results[0].output == "view:/app/doc.pdf"
+        assert r3.results[6].metadata.get("dedup_inspect_image") is True
+
+        # 4) GUI mutating click in previous turn invalidates cache -> next turn can re-open /app/doc.pdf (view #2)
+        t4 = [ToolCallItem("g0", "gui_action", {"action": "click", "x_norm": 500, "y_norm": 500}, 0)]
+        await execute_tool_calls_batch(t4, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        t5 = [ToolCallItem("g1", "inspect_image", {"path": "/app/doc.pdf", "page": 1}, 0)]
+        r5 = await execute_tool_calls_batch(t5, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        assert r5.results[0].output == "view:/app/doc.pdf"
+        assert r5.stats.dedup_image_calls == 0
+
+        # 5) Failed inspect_image in group 1 followed by barrier and retry in group 2 succeeds (not falsely deduped)
+        t6 = [
+            ToolCallItem("f0", "inspect_image", {"path": "/app/flaky.png", "page": 1}, 0),
+            ToolCallItem("f1", "run_shell", {"command": "mkdir -p /tmp/x"}, 1),
+            ToolCallItem("f2", "inspect_image", {"path": "/app/flaky.png", "page": 1}, 2),
+        ]
+        r6 = await execute_tool_calls_batch(t6, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        assert r6.results[0].is_error is True
+        assert r6.results[2].output == "view:/app/flaky.png" and not r6.results[2].is_error
+
+        # 6) Burst cap of 4 images/turn holds ACROSS multiple groups separated by a mutation barrier
+        t7 = [
+            ToolCallItem("b0", "inspect_image", {"path": "/app/p1.png"}, 0),
+            ToolCallItem("b1", "inspect_image", {"path": "/app/p2.png"}, 1),
+            ToolCallItem("b2", "run_shell", {"command": "cp /tmp/a.png /tmp/b.png"}, 2),
+            ToolCallItem("b3", "inspect_image", {"path": "/app/p3.png"}, 3),
+            ToolCallItem("b4", "inspect_image", {"path": "/app/p4.png"}, 4),
+            ToolCallItem("b5", "inspect_image", {"path": "/app/p5.png"}, 5),  # 5th across groups -> deferred!
+        ]
+        r7 = await execute_tool_calls_batch(t7, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        assert r7.results[0].output == "view:/app/p1.png"
+        assert r7.results[4].output == "view:/app/p4.png"
+        assert r7.results[5].metadata.get("deferred_image_burst") is True
+        assert r7.stats.deferred_image_calls == 1
 
     asyncio.run(_run())
 

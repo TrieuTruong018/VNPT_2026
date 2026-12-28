@@ -3725,6 +3725,7 @@ def test_p1b_scratchpad_prompt_includes_read_files_and_tables_and_tracks_count(
             shell_tool=shell,
             verifier=FakeVerifier(),
             enable_pre_finish_audit=False,
+            enable_fact_compactor=False,
         ).run("Summarize table", mock_env, ctx)
 
         flash_calls = [c for c in llm.calls if c["tier"] == "flash"]
@@ -4177,6 +4178,7 @@ def test_p2c_compaction_logs_system_step_atif_valid_and_profiler_compat(
             shell_tool=shell,
             verifier=FakeVerifier(),
             enable_pre_finish_audit=True,
+            enable_fact_compactor=False,
         ).run("Process PO-2026-77", mock_env, ctx)
 
         assert ctx.metadata["compaction_count"] == 1
@@ -4806,6 +4808,7 @@ def test_m3_layer1_truncation_retry_and_fallback_masked_atif_compat(
             shell_tool=shell,
             verifier=FakeVerifier(),
             enable_pre_finish_audit=False,
+            enable_fact_compactor=False,
         ).run("Write /app/output/final_report.csv", mock_env, ctx)
 
         assert ctx.metadata["compaction_count"] == 0

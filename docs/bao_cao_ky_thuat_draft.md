@@ -26,16 +26,16 @@
 
 `VNPTAgent` kế thừa trực tiếp `harbor.agents.base.BaseAgent` (`harbor==0.27.0`), chạy hoàn toàn qua **native OpenAI tool-calling** (`openai.AsyncOpenAI`), không chứa rule `if/else` theo tên task (`d1`–`d6`).
 
-1. **Turn 0 Bootstrap (`tools/bootstrap.py`):** Chụp nhanh cây thư mục `/app/files`, biến môi trường, địa chỉ dịch vụ `*.local`, `DISPLAY`, và công cụ/thư viện Python cài sẵn trước Turn 1.
-2. **Offline Wheel Provisioning (`offline_packages.py`):** Đóng gói sẵn 2 wheel pure-Python (`openpyxl==3.1.5` + `et_xmlfile==2.0.0`, ~269 KB) trong `track2_harness/vendor/wheels/`. Khi task liên quan `.xlsx`/`.xlsm` mà container thiếu `openpyxl`, harness upload vào `/tmp/.vnpt_pylibs`, giải nén bằng `zipfile` stdlib (0 mạng, 0 `pip install`), và tự bật `PYTHONPATH=/tmp/.vnpt_pylibs` trong `run_shell`.
+1. **Turn 0 Bootstrap & Prefetch (`tools/bootstrap.py`, `tools/workbook*.py`, `#36`):** Chụp nhanh cây thư mục `/app/files`, biến môi trường, địa chỉ dịch vụ `*.local`, `DISPLAY`, công cụ/thư viện Python cài sẵn, đồng thời đọc sẵn chỉ-đọc tài liệu nhỏ/PDF text và cấu trúc Excel (`workbook.py`, `workbook_outline.py`, bỏ qua dotfile bảo mật, giới hạn thời gian & dung lượng). Với task web non-GUI có `.session`, tự cài sẵn thư viện `webdoc.py` vào `/tmp/.vnpt_web`.
+2. **Offline Wheel Provisioning (`offline_packages.py`):** Đóng gói sẵn 2 wheel pure-Python (`openpyxl==3.1.5` + `et_xmlfile==2.0.0`, ~269 KB) trong `track2_harness/vendor/wheels/`. Khi task liên quan `.xlsx`/`.xlsm` mà container thiếu `openpyxl`, harness upload vào `/tmp/.vnpt_pylibs`, giải nén bằng `zipfile` stdlib (0 mạng, 0 `pip install`), và tự bật `PYTHONPATH=/tmp/.vnpt_pylibs` (bảo toàn song song `/tmp/.vnpt_web`) trong `run_shell`.
 3. **Vòng lặp Native Tool-Calling (5 tool phổ quát + 6 L3 Skills):**
-   - `run_shell`: thực thi lệnh bash/Python có timeout, cắt thông minh head/tail ≤ 24 KB, lưu bản đầy đủ vào `/tmp/run_shell_*`.
+   - `run_shell`: thực thi lệnh bash/Python có timeout, cắt thông minh head/tail ≤ 24 KB, lưu bản đầy đủ vào `/tmp/run_shell_*`; đi kèm `tools/webdoc.py` (tự gửi cookie, phân trang `rows()`, auto-confirm form 2 bước & chống trùng POST) và `tools/results.py` (theo dõi diff file trong `/app/output`).
    - `inspect_image`: đọc PNG/JPG hoặc render trang PDF thành ảnh nén nhẹ + `crop_box` phóng to 2×, kèm **3 lớp bảo vệ** (`#33`: chặn ảnh trùng, giới hạn ảnh mỗi turn, kiểm soát chi phí context).
    - `gui_action`: thống nhất HTTP Desktop (`gui.local:8000`, `1280×720`) và Xvfb X11 (`DISPLAY=:99`, `1280×800`), dùng tọa độ chuẩn hóa **`0..1000`** quy đổi xác định qua `norm_to_screen_px()`, tự chụp screenshot + screen diff sau thao tác, hỗ trợ `zoom` 2× và gõ tiếng Việt qua `xclip`.
    - `load_skill`: nạp theo yêu cầu 6 playbook Markdown L3 (`< 600` token/skill, 100% offline/stdlib-first): `web_cookie_erp`, `excel_libreoffice`, `pdf_vietnamese_legacy`, `handwriting_and_stamps`, `gui_navigation`, `policy_compliance_audit`.
    - `finish_task`: chạy `OutputVerifier` (kiểm cú pháp JSON/CSV/XLSX, recalc LibreOffice nếu có `.xlsx`, phát hiện sót mutation) trước khi chốt kết quả.
 4. **Parallel Read-Only Barrier Executor (`tools/parallel.py`, `#33`):** Các cụm `≥ 2` tool chỉ-đọc liên tiếp (`load_skill`, `inspect_image`, lệnh `run_shell` nằm trong allowlist an toàn không redirection/mutation) chạy song song giới hạn bởi `Semaphore(4)`; mọi lệnh ghi/GUI/`finish_task` đóng vai trò rào cản tuần tự tuyệt đối.
-5. **Context Compaction & Chống ảo giác (`compactor.py`, `#25`):** Áp dụng Observation Masking (giữ 3 output mới nhất, tombstone các output cũ kèm đường dẫn `/tmp/run_shell_*`), Image Sliding Window (giữ 2 ảnh gần nhất), `PinnedFactTracker` lưu `[PINNED FACTS]` độc lập với `[WORKING SCRATCHPAD]`, **Delta-JSON compaction** (nén chỉ phần thay đổi theo schema gọn qua `v-flash`), retry rút gọn khi không thu nhỏ được, và **bộ lọc ảo giác 0-token** (kiểm chứng grounding trên ID/số liệu).
+5. **Context Compaction, Chép Scan & Chống ảo giác (`fact_compactor.py`, `pinned_facts.py`, `page_reader.py`, `compactor.py`, `#25` & `#36`):** Mặc định dùng `FactCompactor` (`#36`, có thể chuyển về `ContextCompactor` Delta-JSON `#25` qua `enable_fact_compactor=false`) kết hợp `PinnedFacts` / `PinnedFactTracker` tự ghim mã ID, file nguồn, URL, kết quả gửi và `/tmp/run_shell_*` độc lập với `[WORKING SCRATCHPAD]`. `PageReader` + `page_series.py` chép trang scan thành chữ 1 lần qua `v-flash` và giữ qua các lần nén; `reduce_images()` (`#37`) giảm đơn điệu tối đa 1 lần để chống vòng lặp `BadRequestError`.
 6. **Conditional Fresh Critic & OutputVerifier (`critic_gate.py`, `#31`):** Bỏ qua Critic trên các bài chạy sạch (`warnings` rỗng, verifier hoàn tất, chưa từng nén context) để tiết kiệm 15–60s/task; chỉ kích hoạt Critic ngữ cảnh tươi (timeout ≤ 30s, fail-open trên timeout) khi có tín hiệu rủi ro.
 7. **ATIF v1.8 Trajectory Logging (`trajectory.py`):** Ghi nguyên tử `trajectory.json` chuẩn `ATIF-v1.8` của Harbor, tự động loại bỏ chuỗi base64 ảnh gốc và che secret để dung lượng gói luôn nhỏ gọn và an toàn.
 
@@ -49,8 +49,8 @@
 
 ### 2.3 Tương tác môi trường & Tuân thủ quy chế GUI
 
-- **Offline hoàn toàn:** Image `harness:v1` (`linux/amd64`, Python 3.12, `--read-only`, `uid 65534`, 2 vCPU / 4 GB RAM, `HOME=/work`) không yêu cầu mạng ngoài; mọi skill và tool trong task container ưu tiên Python stdlib.
-- **Cưỡng chế `GUI_ONLY` (`#32`):** Khi ở `gui_mode` (`http` hoặc `x11`), `tools/gui.py` chặn mọi nỗ lực bypass qua shell (`curl`/`wget`/`urllib`/`requests` tới `*.local` hoặc IP nội bộ RFC1918, `xdotool`/`scrot`/`xclip`, sửa `/etc/hosts`), buộc giải quyết task GUI strictly qua màn hình/chuột/bàn phím. Đồng thời hỗ trợ batch tối đa 8 thao tác liên tiếp và phát hiện sớm vòng lặp `zoom` chồng lấp để leo thang `v-pro (medium)` đổi chiến lược.
+- **Offline hoàn toàn:** Image `harness:v2` (`linux/amd64`, Python 3.12, `--read-only`, `uid 65534`, 2 vCPU / 4 GB RAM, `HOME=/work`) không yêu cầu mạng ngoài; mọi skill và tool trong task container ưu tiên Python stdlib.
+- **Cưỡng chế `GUI_ONLY` (`#32`, `#37`):** Khi ở `gui_mode` (`http` hoặc `x11`), `tools/gui.py` chặn mọi nỗ lực bypass qua shell (`curl`/`wget`/`urllib`/`requests` tới `*.local` hoặc IP nội bộ RFC1918, `xdotool`/`scrot`/`xclip`, sửa `/etc/hosts`), buộc giải quyết task GUI strictly qua màn hình/chuột/bàn phím; đồng thời `tools/webdoc.py` và `tools/shell.py` (`#37`) chặn thêm `gui.local` ở lớp defense-in-depth (ngăn cả `survey`/`survey_app` tự động). Hỗ trợ batch tối đa 8 thao tác liên tiếp và phát hiện sớm vòng lặp `zoom` chồng lấp để leo thang `v-pro (medium)` đổi chiến lược.
 
 ---
 
@@ -72,7 +72,7 @@
 ### 3.2 Mẫu thiết kế OSS tham khảo & Phần đội tự phát triển
 
 - **Mẫu thiết kế tham khảo (không nhúng framework nặng):** `krafton-ai/KIRA` & `phuryn/mini-harness` (native tool loop & QA gate), `stanford-iris-lab/meta-harness-tbench2-artifact` (Turn 0 Bootstrap), `pydantic/pydantic-ai-harness` (context compaction), `benchflow-ai/skillsbench` (Playbook Markdown L3 `< 600` token), `spencerkinney/opus-5-5-computer-use` (GUI X11/Pillow grounding).
-- **Phần đội tự phát triển hoàn toàn (`track2_harness/`):** `VNPTAgent` orchestrator, `VNPTModelRegistry` & `VProPacer` & cơ chế sống sót lỗi Vòng 2 (`llm_client.py`), Delta-JSON compactor + `PinnedFactTracker` + 0-token hallucination filter (`compactor.py`), `Conditional Fresh Critic` (`critic_gate.py`), offline wheel provisioner (`offline_packages.py`), unified HTTP+X11 `gui_action` + `GUI_ONLY` guard + zoom-loop escalation (`tools/gui.py`), parallel read-only barrier executor + 3-layer image guard (`tools/parallel.py`), `OutputVerifier` (`tools/verifier.py`), 6 L3 skills tiếng Việt/nghiệp vụ (`skills/*.md`), ATIF sanitizer (`trajectory.py`), và bộ eval/triage/audit (`eval/`, `scripts/pre_pack_audit.py`).
+- **Phần đội tự phát triển hoàn toàn (`track2_harness/`):** `VNPTAgent` orchestrator, `VNPTModelRegistry` & `VProPacer` & cơ chế sống sót lỗi Vòng 2 (`llm_client.py`), `FactCompactor` + `PinnedFacts` (`fact_compactor.py`, `pinned_facts.py`, `#36`) song song `ContextCompactor` Delta-JSON + `PinnedFactTracker` (`compactor.py`, `#25`), `PageReader` + `page_series.py` (`#36`), `Conditional Fresh Critic` (`critic_gate.py`, `#31`), offline wheel provisioner (`offline_packages.py`), Turn 0 prefetch & Excel outline (`tools/bootstrap.py`, `tools/workbook.py`, `tools/workbook_outline.py`), web helper 2-step form & diff output (`tools/webdoc.py`, `tools/results.py`), unified HTTP+X11 `gui_action` + `GUI_ONLY` guard (`tools/gui.py`, `#32`/`#37`), parallel read-only barrier executor + 3-layer image guard (`tools/parallel.py`, `#33`), `OutputVerifier` (`tools/verifier.py`), 6 L3 skills tiếng Việt/nghiệp vụ (`skills/*.md`), ATIF sanitizer (`trajectory.py`), và bộ eval/triage/audit (`eval/`, `scripts/pre_pack_audit.py`).
 
 ---
 
@@ -83,7 +83,8 @@
 | `terminus-2` baseline | `v-swift`, `-n 2`, trên `tasks/examples` (không mask/vision) | N/A *(examples)* | `2 / 4` chạy | `722,407` *(4 task)* | `d2`=`1.00`, `d3`=`1.00`; `d1` phình `496,762` tok; `d4` thiếu vision |
 | `b0001` | `[ĐIỀN MÔ TẢ NGẮN b0001]` | **`[ĐIỀN ĐIỂM b0001]`** | `[ĐIỀN]` | `[ĐIỀN]` | `[ĐIỀN GHI CHÚ]` |
 | `b0002` | `VNPTAgent` (`51349ad`, `-n 2`, pacer `1.8s`/`3.0s`) | **`47.7 / 100`** | `59 / 100` | `41,268,622` (`27.51%`) | TB `378.8s`; nút thắt chính: 17 `APITimeoutError` & GUI (`5/23` xong) |
-| `b0003` | Phiên bản sau M1–M2 (`#31` Critic, `#32` GUI, `#33` Parallel, `#25` Delta-JSON, `#34` R2 Resilience) | **`[ĐIỀN ĐIỂM b0003]`** | `[ĐIỀN]` | `[ĐIỀN]` | `[ĐIỀN GHI CHÚ & LINK PRE-PACK AUDIT]` |
+| `b0003` | `c9f5e44` (`#31`–`#35`, `-n 2`) | **`[ĐIỀN ĐIỂM b0003]`** | `68 / 100` | `21,130,200` (`14.09%`) | TB `310.1s` / `22.2` bước (68 xong); `20` `RateLimitError` (đụng trần `v-swift` `66.7K TPM`), `8` `AuthenticationError` 401 gateway, `4` `time_budget` |
+| `b0004` | Sau `#36` + `#37` (`FactCompactor`, `PageReader`, `webdoc`, Turn 0 prefetch, `-n 1`) | **`[ĐIỀN ĐIỂM b0004]`** | `[ĐIỀN]` | `[ĐIỀN]` | `[ĐIỀN GHI CHÚ & LINK PRE-PACK AUDIT]` |
 
 ---
 

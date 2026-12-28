@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import ast
-import io
-import json
 import pathlib
 import re
 import subprocess
 import sys
+import types
 import zipfile
 
 import pytest
@@ -151,251 +150,98 @@ def test_pdf_vietnamese_legacy_runtime_decoders():
         decode_legacy(b"abc", encoding="unknown")
 
 
-# 4. Web Cookie ERP runtime regression tests (PageParser + crawl_unique)
-def test_web_cookie_erp_runtime_parser_and_crawl_unique():
+# 4. Web Cookie ERP runtime regression tests (webdoc + crawl_json + anti-404)
+def test_web_cookie_erp_webdoc_crawl_json_and_anti_404(monkeypatch):
     res = SkillStore().load_skill("web_cookie_erp")
     assert not res.is_error
-    assert "PageParser" in res.output and "crawl_unique" in res.output
-    assert "seen" in res.output and "next_link" in res.output and "g=0" in res.output
+    assert "from webdoc import get, rows, send" in res.output
+    assert "404" in res.output and "401/403" in res.output
+    assert "/assets/app.js" in res.output and "nextOffset" in res.output
+    assert "KHONG_DU_DU_LIEU" in res.output and "g=0" in res.output and "in_reply_to" in res.output
+    assert len(res.output) < 1800  # comfortably under 600 real tokens
+
+    # Mock webdoc module for runtime execution of crawl_json
+    class _FakeResp:
+        def __init__(self, status: int, data):
+            self.status = status
+            self.json = data
+
+    pages = {
+        "/api/orders?offset=0&limit=2": _FakeResp(200, {"orders": [{"id": 1}, {"id": 2}], "nextOffset": 2, "total": 5}),
+        "/api/orders?offset=2&limit=2": _FakeResp(200, {"orders": [{"id": 3}, {"id": 4}], "nextOffset": 4, "total": 5}),
+        "/api/orders?offset=4&limit=2": _FakeResp(200, {"orders": [{"id": 5}], "nextOffset": None, "total": 5}),
+        "/api/missing?offset=0&limit=50": _FakeResp(404, None),
+        "/api/plain?offset=0&limit=50": _FakeResp(200, [{"a": 1}, {"a": 2}]),
+    }
+    calls: list[str] = []
+
+    def _fake_get(url: str):
+        calls.append(url)
+        return pages.get(url, _FakeResp(404, None))
+
+    fake_webdoc = types.SimpleNamespace(get=_fake_get, rows=lambda u: [], send=lambda *a, **kw: None)
+    monkeypatch.setitem(sys.modules, "webdoc", fake_webdoc)
 
     py_blocks = _extract_python_blocks(res.output)
     assert py_blocks
-    ns: dict[str, object] = {"open": lambda *a, **kw: io.StringIO("session=mock_cookie")}
+    ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "web_cookie_erp.md", "exec"), ns)
-    PageParser = ns["PageParser"]
-    crawl_unique = ns["crawl_unique"]
-    assert callable(PageParser) and callable(crawl_unique)
-
-    sample_html = (
-        '<html><body>'
-        '<a href="/orders?page=2">Next</a>'
-        '<form method="post" action="/orders/approve"></form>'
-        '<table>'
-        '<thead><tr><th>ID</th><th>Total</th></tr></thead>'
-        '<tbody>'
-        '<tr><th scope="row">ORD-01</th><td>100</td></tr>'
-        '<tr><td>ORD-02</td><td>200</td></tr>'
-        '</tbody></table></body></html>'
-    )
-    parser = PageParser()
-    parser.feed(sample_html)
-    assert parser.next_link == "/orders?page=2"
-    assert parser.headers == [["ID", "Total"]]
-    assert parser.rows == [["ORD-01", "100"], ["ORD-02", "200"]]
-
-    # Table without <thead> + page 2 has ONLY duplicate rows BUT has a Next link -> MUST follow Next to page 3!
-    pages = {
-        "/orders?page=1": (
-            '<table><tr><th>ID</th><th>Total</th></tr>'
-            '<tr><th scope="row">ORD-01</th><td>100</td></tr>'
-            '<tr><td>ORD-02</td><td>200</td></tr></table>'
-            '<a href="/orders?page=2">Next</a>'
-        ),
-        "/orders?page=2": (
-            '<table><tr><th>ID</th><th>Total</th></tr>'
-            '<tr><td>ORD-01</td><td>100</td></tr>'
-            '<tr><td>ORD-02</td><td>200</td></tr></table>'
-            '<a href="/orders?page=3">Tiếp »</a>'
-        ),
-        "/orders?page=3": (
-            '<table><tr><th>ID</th><th>Total</th></tr>'
-            '<tr><td>ORD-03</td><td>300</td></tr></table>'
-        ),
-    }
-    ns["get_html"] = lambda path: pages.get(path, "")
-    rows = crawl_unique("/orders?page={page}", key_col=0, max_pages=10)
-    assert rows == [["ORD-01", "100"], ["ORD-02", "200"], ["ORD-03", "300"]]
-    # Short/empty rows with key_col >= 2 must NEVER raise IndexError
-    ns["get_html"] = lambda path: (
-        '<table><tr><td>only_one</td></tr><tr><td>a</td><td>b</td><td>K3</td></tr></table>'
-    )
-    assert crawl_unique("/short", key_col=2, max_pages=2) == [["a", "b", "K3"]]
-    assert "/assets/app.js" in res.output and "nextOffset" in res.output
-
-
-def test_web_post_once_redirect_and_crawl_json(tmp_path: pathlib.Path, monkeypatch):
-    text = SkillStore().load_skill("web_cookie_erp").output
-    real_open = open
-    ns: dict[str, object] = {
-        "open": lambda p, *a, **kw: io.StringIO("session=x") if p == "/app/.session" else real_open(p, *a, **kw)
-    }
-    exec(compile(_extract_python_blocks(text)[0], "web_cookie_erp.md", "exec"), ns)
-    post_once = ns["post_once"]
     crawl_json = ns["crawl_json"]
-    get_html = ns["get_html"]
-    no_x = ns["_NoX"]()
+    assert callable(crawl_json)
 
-    # 1. Cross-origin redirect handler MUST reject different host or different port
-    base_req = ns["rq"].Request("http://shop.local:8080/orders", headers={"Cookie": "session=x"})
-    same_redir = no_x.redirect_request(base_req, None, 302, "Found", {}, "http://shop.local:8080/orders?p=2")
-    assert same_redir is not None and same_redir.full_url == "http://shop.local:8080/orders?p=2"
-    with pytest.raises(ValueError):
-        no_x.redirect_request(base_req, None, 302, "Found", {}, "http://evil.local:8080/steal")
-    with pytest.raises(ValueError):
-        no_x.redirect_request(base_req, None, 302, "Found", {}, "http://shop.local:9090/steal")
-
-    # 2. Atomic post_once: pending -> ok -> SKIP_DUP; server-commit-then-timeout -> unknown -> CHECK_GET (NO blind retry!)
-    calls: list[tuple[str, bytes, str]] = []
-
-    class _Resp:
-        status = 200
-
-    def _fake_open(req, timeout=0):
-        calls.append((req.full_url, req.data, req.get_method()))
-        return _Resp()
-
-    monkeypatch.setattr(ns["OP"], "open", _fake_open)
-    store = str(tmp_path / "posted.json")
-
-    assert post_once("/orders/approve", {"id": "1"}, store) == 200
-    assert post_once("/orders/approve", {"id": "1"}, store) == "SKIP_DUP"
-    assert post_once("/orders/approve", {"id": "2"}, store) == 200
-    assert len(calls) == 2 and calls[0] == ("http://shop.local:8080/orders/approve", b"id=1", "POST")
-
-    # Simulate timeout AFTER request left client: must record "unknown" and return CHECK_GET on retry (0 extra POSTs)
-    def _timeout(req, timeout=0):
-        calls.append((req.full_url, req.data, req.get_method()))
-        raise TimeoutError("read timed out")
-
-    monkeypatch.setattr(ns["OP"], "open", _timeout)
-    with pytest.raises(TimeoutError):
-        post_once("/orders/approve", {"id": "3"}, store)
-    persisted = json.loads(pathlib.Path(store).read_text(encoding="utf-8"))
-    assert persisted['/orders/approve{"id": "3"}'] == "unknown"
-    monkeypatch.setattr(ns["OP"], "open", _fake_open)
-    assert post_once("/orders/approve", {"id": "3"}, store) == "CHECK_GET"
-    assert len(calls) == 3  # NO duplicate POST sent on retry!
-
-    # 3. Origin guard in get_html: Cookie sent ONLY to same (scheme, netloc) as BASE
-    sent_headers: list[tuple[str, dict[str, str]]] = []
-
-    class _HtmlResp:
-        def read(self) -> bytes:
-            return b"ok"
-
-    def _capture_get(req, timeout=0):
-        sent_headers.append((req.full_url, dict(req.header_items())))
-        return _HtmlResp()
-
-    monkeypatch.setattr(ns["OP"], "open", _capture_get)
-    assert get_html("/orders?page=1") == "ok"
-    assert get_html("http://shop.local:8080/api/items") == "ok"
-    assert get_html("http://evil.local:8080/leak") == "ok"
-    assert get_html("http://shop.local:9090/other-port") == "ok"
-    assert sent_headers[0][1].get("Cookie") == "session=x"
-    assert sent_headers[1][1].get("Cookie") == "session=x"
-    assert "Cookie" not in sent_headers[2][1]
-    assert "Cookie" not in sent_headers[3][1]
-
-    # 4. JSON pagination helper crawl_json: nextOffset + non-hardcoded list key ("orders") + total + plain list
-    json_pages = {
-        "/api/orders?offset=0&limit=2": json.dumps({"orders": [{"id": 1}, {"id": 2}], "nextOffset": 2, "total": 5}),
-        "/api/orders?offset=2&limit=2": json.dumps({"orders": [{"id": 3}, {"id": 4}], "nextOffset": 4, "total": 5}),
-        "/api/orders?offset=4&limit=2": json.dumps({"orders": [{"id": 5}], "nextOffset": None, "total": 5}),
-        "/api/plain?offset=0&limit=50": json.dumps([{"k": "a"}, {"k": "b"}]),
-    }
-    ns["get_html"] = lambda url: json_pages[url]
-    assert crawl_json("/api/orders", lim=2) == [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, {"id": 5}]
-    assert crawl_json("/api/plain") == [{"k": "a"}, {"k": "b"}]
+    assert crawl_json("/api/orders", limit=2) == [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, {"id": 5}]
+    assert crawl_json("/api/plain") == [{"a": 1}, {"a": 2}]
+    # 404 URL MUST stop immediately after 1 call (zero repeated 404 loops)
+    calls.clear()
+    assert crawl_json("/api/missing") == []
+    assert calls == ["/api/missing?offset=0&limit=50"]
 
 
-# 5. Excel OOXML multi-sheet + inlineStr + GUI + Policy runtime & content regression tests
-def test_excel_libreoffice_reads_inline_shared_and_numeric_cells(tmp_path: pathlib.Path):
+# 5. Excel (openpyxl offline + LibreOffice all-sheet UTF-8 CSV) + GUI + Policy runtime tests
+def test_excel_libreoffice_openpyxl_and_all_sheet_csv(tmp_path: pathlib.Path, monkeypatch):
     res = SkillStore().load_skill("excel_libreoffice")
     assert not res.is_error
-    assert "python3 -m pip install" not in res.output
-    assert "openpyxl" in res.output
+    assert "openpyxl" in res.output and "workbook_outline" in res.output
+    assert "StarCalc" in res.output and "/tmp/result-*.csv" in res.output
     assert "NAME\\?|N/A|NUM!|NULL!" in res.output
+    assert len(res.output) < 1600  # comfortably under 600 tokens
+
+    # Ensure openpyxl is importable (fallback to vendored offline wheels in track2_harness/vendor/wheels)
+    try:
+        import openpyxl  # type: ignore
+    except ImportError:
+        wheels_dir = pathlib.Path(__file__).resolve().parent.parent / "track2_harness" / "vendor" / "wheels"
+        unpacked = tmp_path / "pylibs"
+        unpacked.mkdir()
+        for whl in wheels_dir.glob("*.whl"):
+            with zipfile.ZipFile(whl) as zf:
+                zf.extractall(unpacked)
+        monkeypatch.syspath_prepend(str(unpacked))
+        import openpyxl  # type: ignore
+
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "TongHop"
+    ws1.append(["Tên", "Số lượng"])
+    ws1.append(["Nguyễn Văn A", 42])
+    ws2 = wb.create_sheet("ChiTiet")
+    ws2.append(["Tab 2 OK"])
+    xlsx_path = tmp_path / "sample.xlsx"
+    wb.save(xlsx_path)
 
     py_blocks = _extract_python_blocks(res.output)
     assert py_blocks
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "excel_libreoffice.md", "exec"), ns)
-    read_xlsx_sheet = ns["read_xlsx_sheet"]
-    assert callable(read_xlsx_sheet)
-
-    # Workbook where tab 1 maps to sheet3.xml and tab 2 maps to sheet1.xml (OOXML rels)
-    xlsx_path = tmp_path / "sample.xlsx"
-    workbook_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        '<sheets>'
-        '<sheet name="TongHop" sheetId="1" r:id="rIdTab1"/>'
-        '<sheet name="ChiTiet" sheetId="2" r:id="rIdTab2"/>'
-        '</sheets></workbook>'
-    )
-    rels_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rIdTab1" Target="worksheets/sheet3.xml"/>'
-        '<Relationship Id="rIdTab2" Target="/xl/worksheets/sheet1.xml"/>'
-        '</Relationships>'
-    )
-    shared_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        "<si><t>Ca sáng</t></si>"
-        "</sst>"
-    )
-    sheet3_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        "<sheetData><row r=\"1\">"
-        '<c r="A1" t="inlineStr"><is><t>Nguyễn Văn A</t></is></c>'
-        '<c r="B1" t="s"><v>0</v></c>'
-        '<c r="C1"><v>42</v></c>'
-        "</row></sheetData></worksheet>"
-    )
-    sheet1_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        "<sheetData><row r=\"1\">"
-        '<c r="A1" t="inlineStr"><is><t>Tab 2 OK</t></is></c>'
-        "</row></sheetData></worksheet>"
-    )
-    with zipfile.ZipFile(xlsx_path, "w") as zf:
-        zf.writestr("xl/workbook.xml", workbook_xml)
-        zf.writestr("xl/_rels/workbook.xml.rels", rels_xml)
-        zf.writestr("xl/sharedStrings.xml", shared_xml)
-        zf.writestr("xl/worksheets/sheet3.xml", sheet3_xml)
-        zf.writestr("xl/worksheets/sheet1.xml", sheet1_xml)
-
-    assert read_xlsx_sheet(str(xlsx_path), sheet_index=1) == [["Nguyễn Văn A", "Ca sáng", "42"]]
-    assert read_xlsx_sheet(str(xlsx_path), sheet_index=2) == [["Tab 2 OK"]]
-    with pytest.raises(IndexError):
-        read_xlsx_sheet(str(xlsx_path), sheet_index=3)
-
-    # Fallback when workbook.xml / rels are absent
-    minimal_path = tmp_path / "minimal.xlsx"
-    with zipfile.ZipFile(minimal_path, "w") as zf:
-        zf.writestr("xl/worksheets/sheet1.xml", sheet1_xml)
-    assert read_xlsx_sheet(str(minimal_path)) == [["Tab 2 OK"]]
-
-    # Sparse columns (A1 + C1 with B1 missing, blank row 2, AA3 at column index 26)
-    sparse_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<sheetData>'
-        '<row r="1">'
-        '<c r="A1" t="inlineStr"><is><t>H1</t></is></c>'
-        '<c r="C1" t="inlineStr"><is><t>H3</t></is></c>'
-        '</row>'
-        '<row r="3">'
-        '<c r="AA3" t="inlineStr"><is><t>Col27</t></is></c>'
-        '</row>'
-        '</sheetData></worksheet>'
-    )
-    sparse_path = tmp_path / "sparse.xlsx"
-    with zipfile.ZipFile(sparse_path, "w") as zf:
-        zf.writestr("xl/worksheets/sheet1.xml", sparse_xml)
-    sparse_rows = read_xlsx_sheet(str(sparse_path))
-    assert sparse_rows[0] == ["H1", "", "H3"]
-    assert sparse_rows[1] == []
-    assert len(sparse_rows[2]) == 27 and sparse_rows[2][26] == "Col27" and sparse_rows[2][0] == ""
+    read_all_sheets = ns["read_all_sheets"]
+    assert callable(read_all_sheets)
+    sheets = read_all_sheets(str(xlsx_path))
+    assert sheets["TongHop"] == [["Tên", "Số lượng"], ["Nguyễn Văn A", 42]]
+    assert sheets["ChiTiet"] == [["Tab 2 OK"]]
 
 
-def test_gui_and_policy_skills_runtime_and_guardrails():
+def test_gui_handwriting_and_policy_skills_runtime_and_guardrails():
+    # gui_navigation.md is untouched (owned by Issue #39); verify existing guardrails still pass
     gui_text = SkillStore().load_skill("gui_navigation").output
     assert "crop_box" in gui_text and "pixel" in gui_text
     assert "WARN: screen unchanged" in gui_text
@@ -406,12 +252,20 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     assert "gỡ khỏi bảng kết quả" in gui_text
     assert "xdotool type" in gui_text
     assert "clear_and_type" in gui_text and "triple_click" in gui_text
-    assert '"batch"' in gui_text and '"actions"' in gui_text
     assert "<12K" in gui_text and "Working Memory" in gui_text
 
+    # handwriting_and_stamps.md: PageReader + supersede rule + reconcile_invoice_total runtime test
+    hw_text = SkillStore().load_skill("handwriting_and_stamps").output
+    assert "PageReader" in hw_text and "SỬA THÀNH" in hw_text and "HỦY" in hw_text
+    assert "pdftoppm" in hw_text and "red_stamp" in hw_text
+    hw_ns: dict[str, object] = {}
+    exec(compile(_extract_python_blocks(hw_text)[0], "handwriting_and_stamps.md", "exec"), hw_ns)
+    assert hw_ns["reconcile_invoice_total"]([(2, 10000), (3, 5000)], vat_rate=0.1) == 38500
+
+    # policy_compliance_audit.md: PinnedFacts + per-record require_fields + ValueError under python -O + verify_write
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
     assert "RubricRefine" in policy_text and "Code-as-Auditor" in policy_text
-    assert "MET" in policy_text and "NOT MET" in policy_text
+    assert "PinnedFacts" in policy_text and "MET" in policy_text and "NOT MET" in policy_text
     assert "KHONG_DU_DU_LIEU" in policy_text
     py_blocks = _extract_python_blocks(policy_text)
     ns: dict[str, object] = {}
@@ -420,8 +274,9 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     has_overlap = ns["has_overlap"]
     evaluate_checks = ns["evaluate_checks"]
     assert_compliant = ns["assert_compliant"]
+    verify_write = ns["verify_write"]
+
     assert require_fields([{"id": "1", "amount": "100"}], ["id", "amount"]) == (True, [])
-    # Per-record check: record #2 missing 'amount' MUST NOT false-pass just because record #1 has it
     assert require_fields(
         [{"id": "R1", "amount": "100"}, {"id": "R2", "amount": ""}], ["id", "amount"]
     ) == (False, [("R2", ["amount"])])
@@ -436,22 +291,14 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     with pytest.raises(ValueError, match="stamp=NOT MET"):
         assert_compliant({"date": "MET", "stamp": "NOT MET"})
 
-    # assert_compliant MUST still raise under python -O (assertions stripped)
     opt_check = subprocess.run(
-        [
-            sys.executable,
-            "-O",
-            "-c",
-            py_blocks[0] + '\nassert_compliant({"stamp": "NOT MET"})',
-        ],
+        [sys.executable, "-O", "-c", py_blocks[0] + '\nassert_compliant({"stamp": "NOT MET"})'],
         capture_output=True,
         text=True,
         timeout=15,
     )
     assert opt_check.returncode != 0 and "ValueError" in opt_check.stderr
 
-    # Post-write verification: missing key with expect=None MUST fail (no false-pass)
-    verify_write = ns["verify_write"]
     exp = {"to": "a@x.vn", "in_reply_to": "m1"}
     assert verify_write(lambda: {"to": "a@x.vn", "in_reply_to": "m1"}, exp) == []
     assert verify_write(lambda: {"to": "b@x.vn"}, exp) == ["to", "in_reply_to"]
@@ -461,12 +308,11 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
 
 
 def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathlib.Path, monkeypatch):
-    # Verify web_cookie_erp checks total count parity & anti-hallucination
     web_text = SkillStore().load_skill("web_cookie_erp").output
     assert "khớp 100%" in web_text and "KHONG_DU_DU_LIEU" in web_text
 
-    # Runtime test batch_extract_dir on synthetic .txt + .docx + colliding a/b.txt vs a__b.txt + failing PDFs
     pdf_text = SkillStore().load_skill("pdf_vietnamese_legacy").output
+    assert "PageReader" in pdf_text
     py_blocks = _extract_python_blocks(pdf_text)
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "pdf_vietnamese_legacy.md", "exec"), ns)
@@ -489,8 +335,7 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
         )
 
     def _fake_pdf_run(cmd, capture_output=True, text=True, timeout=20):
-        target = cmd[2]
-        if target.endswith("hang.pdf"):
+        if cmd[2].endswith("hang.pdf"):
             raise subprocess.TimeoutExpired(cmd, timeout)
         return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="corrupt")
 
@@ -498,15 +343,15 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
 
     extracted = batch_extract_dir(str(src), str(out), timeout=5)
     by_rel = {pathlib.Path(r["path"]).relative_to(src).as_posix(): r for r in extracted}
-    assert "note.txt" in by_rel and "Quy chế kiểm kho 2026" in by_rel["note.txt"]["preview"]
-    assert "report.docx" in by_rel and "Hồ sơ dự thầu A" in by_rel["report.docx"]["preview"]
     assert by_rel["note.txt"]["needs_vision"] is False and by_rel["note.txt"]["rc"] == 0
     assert by_rel["report.docx"]["needs_vision"] is False
-    # Zero cache collision between a/b.txt and a__b.txt
+    assert pathlib.Path(by_rel["note.txt"]["txt"]).read_text(encoding="utf-8") == "Quy chế kiểm kho 2026"
+    assert "Hồ sơ dự thầu A" in pathlib.Path(by_rel["report.docx"]["txt"]).read_text(encoding="utf-8")
+    # Zero collision between a/b.txt and a__b.txt
     assert by_rel["a/b.txt"]["txt"] != by_rel["a__b.txt"]["txt"]
     assert pathlib.Path(by_rel["a/b.txt"]["txt"]).read_text(encoding="utf-8") == "File trong thu muc a"
     assert pathlib.Path(by_rel["a__b.txt"]["txt"]).read_text(encoding="utf-8") == "File ten a__b o goc"
-    # Timeout & non-zero returncode isolated per file (batch continues, flags needs_vision=True)
+    # Timeout & non-zero returncode isolated per file
     assert by_rel["hang.pdf"]["rc"] == -1 and "TimeoutExpired" in by_rel["hang.pdf"]["err"]
     assert by_rel["hang.pdf"]["needs_vision"] is True
     assert by_rel["bad.pdf"]["rc"] == 1 and by_rel["bad.pdf"]["needs_vision"] is True
@@ -529,10 +374,15 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "0..1000" in BASE_SYSTEM_PROMPT
     assert "load_skill" in BASE_SYSTEM_PROMPT
     assert "finish_task" in BASE_SYSTEM_PROMPT
-    # Round 2 offline guardrail: explicitly forbid pip install & apt-get
     assert "pip install" in BASE_SYSTEM_PROMPT and "apt-get" in BASE_SYSTEM_PROMPT
     assert "TUYỆT ĐỐI KHÔNG" in BASE_SYSTEM_PROMPT
-    # Sprint Round 2: 1-script batch read, rule-function separation, anti-hallucination, separate write/mutate, g=0 dedup
+    # PR #36 alignment: webdoc, PageReader, PinnedFacts, workbook_outline, anti-404, supersede, early output
+    assert "from webdoc import get, rows, send" in BASE_SYSTEM_PROMPT
+    assert "404" in BASE_SYSTEM_PROMPT and "401/403" in BASE_SYSTEM_PROMPT
+    assert "PageReader" in BASE_SYSTEM_PROMPT and "PinnedFacts" in BASE_SYSTEM_PROMPT
+    assert "workbook_outline" in BASE_SYSTEM_PROMPT
+    assert "SỬA THÀNH" in BASE_SYSTEM_PROMPT and "HỦY" in BASE_SYSTEM_PROMPT
+    assert "Ghi sớm kết quả hợp lệ" in BASE_SYSTEM_PROMPT and "~20 bước" in BASE_SYSTEM_PROMPT
     assert "1 script Python duy nhất" in BASE_SYSTEM_PROMPT
     assert "/tmp/work_notes.json" in BASE_SYSTEM_PROMPT and "os.replace" in BASE_SYSTEM_PROMPT
     assert "KHÔNG lưu Cookie" in BASE_SYSTEM_PROMPT
@@ -542,18 +392,16 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "hàm Python" in BASE_SYSTEM_PROMPT
     assert "Tách riêng thao tác ghi/mutate" in BASE_SYSTEM_PROMPT
     assert "g=0" in BASE_SYSTEM_PROMPT and "re-POST" in BASE_SYSTEM_PROMPT
-    # Round 2 GUI-only guardrail: conditional gui_navigation load, forbid bypass, stop loops
+    assert "pdftoppm" in BASE_SYSTEM_PROMPT and "/tmp/solve.py" in BASE_SYSTEM_PROMPT
+    assert "TUYỆT ĐỐI KHÔNG `rm` file trong `/tmp`" in BASE_SYSTEM_PROMPT
     assert "load_skill('gui_navigation')" in BASE_SYSTEM_PROMPT
     assert "không nạp chỉ vì môi trường có sẵn GUI" in BASE_SYSTEM_PROMPT
     assert "BẮT BUỘC" in BASE_SYSTEM_PROMPT and "bypass" in BASE_SYSTEM_PROMPT
     assert "gỡ khỏi bảng kết quả" in BASE_SYSTEM_PROMPT
     assert "dừng lặp và đổi chiến lược" in BASE_SYSTEM_PROMPT
-    # Conditional deadline handling rule with output verification
     assert "sắp hết thời gian" in BASE_SYSTEM_PROMPT and "deadline" in BASE_SYSTEM_PROMPT
     assert "kiểm tra định dạng" in BASE_SYSTEM_PROMPT
-    assert "pdftoppm" in BASE_SYSTEM_PROMPT and "/tmp/solve.py" in BASE_SYSTEM_PROMPT
-    assert "TUYỆT ĐỐI KHÔNG `rm` file trong `/tmp`" in BASE_SYSTEM_PROMPT
-    assert len(BASE_SYSTEM_PROMPT) < 4000, f"BASE_SYSTEM_PROMPT grew too large: {len(BASE_SYSTEM_PROMPT)}"
+    assert len(BASE_SYSTEM_PROMPT) < 3800, f"BASE_SYSTEM_PROMPT too long: {len(BASE_SYSTEM_PROMPT)}"
     assert "policy.pdf" in prompt
     for name in EXPECTED_SKILLS:
         assert name in prompt

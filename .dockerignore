@@ -2,8 +2,9 @@
 .gitignore
 .env
 .env.*
-api-keys.json
-api_keys.json
+**/.env*
+api-keys*.json
+api_keys*.json
 data/
 probes/
 tests/

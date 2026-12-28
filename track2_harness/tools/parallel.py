@@ -38,6 +38,24 @@ PARALLEL_MAX_IMAGES_ENV_VAR = "TRACK2_PARALLEL_MAX_IMAGES_PER_TURN"
 DEFAULT_MAX_CONCURRENCY = 4
 MAX_CONCURRENCY_CAP = 16
 DEFAULT_MAX_IMAGES_PER_TURN = 4
+MAX_FULL_VIEWS_PER_PAGE = 2
+_FULL_VIEW_SENTINEL = "__full_view__"
+
+_VISUAL_FILE_EXT_RE = re.compile(
+    r"\.(?:png|jpe?g|webp|bmp|gif|tiff?|pdf|svg|ppm|pgm|pbm)\b",
+    re.IGNORECASE,
+)
+_VISUAL_MUTATION_HINT_RE = re.compile(
+    r"\b(?:pdftoppm|pdfimages|libreoffice|soffice|convert|mogrify|gs|ghostscript|"
+    r"PIL|Pillow|fitz|pypdf|reportlab|matplotlib|cv2|imageio|cairosvg|weasyprint|"
+    r"cp|mv|install|unzip|tar|curl|wget)\b",
+    re.IGNORECASE,
+)
+_NON_VISUAL_ONLY_SHELL_RE = re.compile(
+    r"^\s*(?:mkdir\b|echo\b|printf\b|cat\b|tee\b)",
+    re.IGNORECASE,
+)
+_GUI_READONLY_ACTIONS = frozenset({"screenshot", "zoom", "wait"})
 
 _TEXT_ONLY_EXTENSIONS = frozenset(
     {
@@ -916,6 +934,76 @@ def _exception_to_tool_result(item: ToolCallItem, exc: BaseException) -> ToolRes
     )
 
 
+def _is_full_page_plain_key(img_key: tuple[Any, ...]) -> bool:
+    """Return True if key is a full-page unrotated view with default/auto enhance."""
+    return img_key[2] is None and img_key[3] == 0 and img_key[4] in ("none", "auto")
+
+
+def _full_view_count(seen_image_keys: set[tuple[Any, ...]], norm_path: str, page: int) -> int:
+    """Count completed full-page views of `(norm_path, page)` preserved across invalidations."""
+    return sum(
+        1
+        for k in seen_image_keys
+        if len(k) == 4 and k[0] == _FULL_VIEW_SENTINEL and k[1] == norm_path and k[2] == page
+    )
+
+
+def _record_image_view(seen_image_keys: set[tuple[Any, ...]], img_key: tuple[Any, ...]) -> None:
+    """Record a completed `inspect_image` view and bump its full-page counter if applicable."""
+    seen_image_keys.add(img_key)
+    if _is_full_page_plain_key(img_key):
+        n = _full_view_count(seen_image_keys, img_key[0], img_key[1])
+        seen_image_keys.add((_FULL_VIEW_SENTINEL, img_key[0], img_key[1], n + 1))
+
+
+def _invalidate_image_view_cache(seen_image_keys: set[tuple[Any, ...]]) -> None:
+    """Clear active view-dedup keys while retaining per-(path, page) full-view caps."""
+    sentinels = {k for k in seen_image_keys if k and k[0] == _FULL_VIEW_SENTINEL}
+    seen_image_keys.clear()
+    seen_image_keys.update(sentinels)
+
+
+def _may_mutate_visual_files(
+    item: ToolCallItem,
+    classifier: Callable[[str, Mapping[str, Any] | None], bool],
+) -> bool:
+    """Return True iff a non-readonly barrier could create/overwrite image or PDF files.
+
+    - Read-only calls (`load_skill`, `inspect_image`, read-only `run_shell`) -> False.
+    - `finish_task` and read-only `gui_action` (`screenshot`, `zoom`, `wait`) -> False.
+    - Mutating `gui_action` -> True (GUI may save/export PDF/PNG files).
+    - Non-readonly `run_shell` -> False ONLY for provably non-visual text/JSON/script
+      writes (no visual extensions like `.png`/`.pdf` and no visual/file-moving tools);
+      conservatively True otherwise so overwritten images/PDFs are never falsely blocked.
+    """
+    if classifier(item.name, item.arguments):
+        return False
+    if item.name == "finish_task":
+        return False
+    if item.name == "gui_action":
+        action = str(item.arguments.get("action", "")).strip().lower()
+        return action not in _GUI_READONLY_ACTIONS
+    if item.name == "run_shell":
+        cmd = str(item.arguments.get("command", "")).strip()
+        if not cmd:
+            return False
+        if _VISUAL_FILE_EXT_RE.search(cmd) or _VISUAL_MUTATION_HINT_RE.search(cmd):
+            return True
+        # Simple text/dir writes (mkdir, echo/printf/cat/tee to .txt/.json/.py) never overwrite images/PDFs
+        if _NON_VISUAL_ONLY_SHELL_RE.match(cmd):
+            return False
+        # Python scripts touching only non-visual files (e.g. /tmp/work_notes.json, /app/output/answer.json)
+        if re.match(r"^\s*python3?\b", cmd):
+            if re.search(r"\b(?:shutil|os\.rename|os\.replace|os\.link|os\.symlink)\b", cmd):
+                # Allow atomic os.replace specifically for JSON/text scratch files when no visual ext is present
+                if re.search(r"\.(?:json|jsonl|txt|csv|md|py)\b", cmd, re.IGNORECASE):
+                    return False
+                return True
+            return False
+        return True
+    return True
+
+
 async def execute_tool_calls_batch(
     tool_calls: Sequence[ToolCallItem | Mapping[str, Any] | tuple[str, dict[str, Any]]],
     executor: Callable[[ToolCallItem], Awaitable[ToolResult] | ToolResult],
@@ -932,18 +1020,23 @@ async def execute_tool_calls_batch(
     - Preserves exact 1:1 original input ordering in `results`.
     - Runs contiguous `>= 2` parallel-safe read-only calls concurrently via
       `asyncio.gather(..., return_exceptions=True)` bounded by
-      `asyncio.Semaphore(max_concurrency)`.
+      `asyncio.Semaphore(max_concurrency)` (clamped to 1..16).
     - Non-parallel-safe calls (writes, GUI, `finish_task`, unknown tools) and
       isolated singletons run strictly sequentially as ordering barriers.
     - Isolates branch exceptions into `ToolResult(is_error=True)` without
       crashing the turn or dropping sibling results.
-    - Optionally guards `inspect_image` (when `enabled=True` and `seen_image_keys`
-      or `max_images_per_turn` is provided): blocks plain-text files, deduplicates
-      identical `(path, page, crop_box, rotate_deg, enhance)` re-views, and caps
-      new image loads per turn to avoid context bloat / TPM bursts.
+    - Guards `inspect_image` per execution group (when `enabled=True` and
+      `seen_image_keys` or `max_images_per_turn` is provided):
+      * Blocks plain-text/Office files (`.txt`/`.csv`/`.json`/`.docx`/`.xlsx`).
+      * Deduplicates identical views and symmetric full-page `enhance='auto'`<->`'none'`
+        re-views while keeping `crop_box`, `rotate_deg`, and `enhance='red_stamp'` allowed.
+      * Selectively invalidates active image view keys after visual-capable mutation
+        barriers (so overwritten PNG/PDF files can be re-inspected even within the same
+        turn), while enforcing a hard cap of `MAX_FULL_VIEWS_PER_PAGE` (2) full-page
+        re-views per `(path, page)` to prevent 100K-token loops.
+      * Caps total new image loads per turn across all groups (`max_images_per_turn`).
     - If `on_result` is provided, invokes it in exact original index order
-      after each execution group completes (so state transitions before any
-      subsequent barrier remain 100% deterministic).
+      after each execution group completes.
     """
     normalized = [_normalize_tool_call(raw, idx) for idx, raw in enumerate(tool_calls)]
     if not normalized:
@@ -953,78 +1046,15 @@ async def execute_tool_calls_batch(
     results: list[ToolResult | None] = [None] * len(normalized)
     sem = asyncio.Semaphore(max(1, min(MAX_CONCURRENCY_CAP, int(max_concurrency))))
 
-    # Pre-screen inspect_image calls when image guards are active
+    guards_active = enabled and (seen_image_keys is not None or max_images_per_turn is not None)
+    img_cap = max(1, int(max_images_per_turn)) if max_images_per_turn is not None else None
+    new_images_scheduled = 0
+
     prefilled: dict[int, ToolResult] = {}
     image_keys_by_idx: dict[int, tuple[Any, ...]] = {}
     dedup_image_calls = 0
     blocked_text_image_calls = 0
     deferred_image_calls = 0
-    if enabled and (seen_image_keys is not None or max_images_per_turn is not None):
-        turn_seen_keys: set[tuple[Any, ...]] = set(seen_image_keys) if seen_image_keys is not None else set()
-        new_images_scheduled = 0
-        img_cap = max(1, int(max_images_per_turn)) if max_images_per_turn is not None else None
-        for idx, item in enumerate(normalized):
-            if item.name != "inspect_image":
-                continue
-            raw_path = item.arguments.get("path")
-            if _is_text_only_path(raw_path):
-                blocked_text_image_calls += 1
-                prefilled[idx] = ToolResult(
-                    output=(
-                        f"Blocked: {raw_path} là file văn bản thuần (text/csv/json), "
-                        "KHÔNG dùng `inspect_image`. Hãy đọc toàn bộ file text trong 1 script Python qua `run_shell`."
-                    ),
-                    is_error=True,
-                    metadata={"blocked_text_image": True},
-                )
-                continue
-            img_key = make_inspect_image_key(item.arguments)
-            is_redundant_auto_enhance = (
-                img_key is not None
-                and seen_image_keys is not None
-                and img_key[2] is None  # no crop_box
-                and img_key[3] == 0  # no rotate_deg
-                and img_key[4] in ("auto", "none")
-                and (img_key[0], img_key[1], None, 0, "none" if img_key[4] == "auto" else "auto") in turn_seen_keys
-            )
-            if img_key is not None and seen_image_keys is not None and (
-                img_key in turn_seen_keys or is_redundant_auto_enhance
-            ):
-                dedup_image_calls += 1
-                if is_redundant_auto_enhance:
-                    dedup_msg = (
-                        f"Dedup: ảnh toàn trang {img_key[0]} (page={img_key[1]}) đã xem trước đó; "
-                        "không tải lại toàn trang chỉ để đổi `enhance='auto'`. Hãy đọc lại `canonical_state` / `/tmp/work_notes.json`, "
-                        "hoặc truyền `crop_box` (phóng to vùng nhỏ) / `rotate_deg` / `enhance='red_stamp'` nếu cần soi chi tiết."
-                    )
-                else:
-                    dedup_msg = (
-                        f"Dedup: ảnh {img_key[0]} (page={img_key[1]}) đã được xem trước đó với cùng thông số. "
-                        "Không tải lại để tiết kiệm token; hãy đọc lại `canonical_state` / `/tmp/work_notes.json`, "
-                        "hoặc truyền `crop_box` (phóng to vùng cụ thể) / `rotate_deg` / `enhance='red_stamp'` nếu thực sự cần soi chi tiết."
-                    )
-                prefilled[idx] = ToolResult(
-                    output=dedup_msg,
-                    is_error=False,
-                    metadata={"dedup_inspect_image": True},
-                )
-                continue
-            if img_cap is not None and new_images_scheduled >= img_cap:
-                deferred_image_calls += 1
-                prefilled[idx] = ToolResult(
-                    output=(
-                        f"Deferred: giới hạn tối đa {img_cap} ảnh mới/lượt để tránh phình ngữ cảnh và quá tải TPM. "
-                        "Hãy xử lý & lưu tóm tắt các ảnh trên vào `/tmp/` rồi mới xem tiếp nếu thực sự cần."
-                    ),
-                    is_error=False,
-                    metadata={"deferred_image_burst": True},
-                )
-                continue
-            new_images_scheduled += 1
-            if img_key is not None:
-                image_keys_by_idx[idx] = img_key
-                if seen_image_keys is not None:
-                    turn_seen_keys.add(img_key)
 
     parallel_batches = 0
     parallel_calls = 0
@@ -1057,7 +1087,87 @@ async def execute_tool_calls_batch(
         async with sem:
             return await _invoke(item)
 
+    def _prescreen_group(indices: tuple[int, ...]) -> None:
+        nonlocal new_images_scheduled, dedup_image_calls, blocked_text_image_calls, deferred_image_calls
+        if not guards_active:
+            return
+        group_seen_keys: set[tuple[Any, ...]] = set(seen_image_keys) if seen_image_keys is not None else set()
+        for idx in indices:
+            item = normalized[idx]
+            if item.name != "inspect_image":
+                continue
+            raw_path = item.arguments.get("path")
+            if _is_text_only_path(raw_path):
+                blocked_text_image_calls += 1
+                prefilled[idx] = ToolResult(
+                    output=(
+                        f"Blocked: {raw_path} là file văn bản thuần (text/csv/json), "
+                        "KHÔNG dùng `inspect_image`. Hãy đọc toàn bộ file text trong 1 script Python qua `run_shell`."
+                    ),
+                    is_error=True,
+                    metadata={"blocked_text_image": True},
+                )
+                continue
+            img_key = make_inspect_image_key(item.arguments)
+            if img_key is not None and seen_image_keys is not None:
+                is_plain_full = _is_full_page_plain_key(img_key)
+                other_plain_key = (
+                    (img_key[0], img_key[1], None, 0, "none" if img_key[4] == "auto" else "auto")
+                    if is_plain_full
+                    else None
+                )
+                is_symmetric_auto_dup = other_plain_key is not None and other_plain_key in group_seen_keys
+                hit_full_cap = (
+                    is_plain_full
+                    and _full_view_count(seen_image_keys, img_key[0], img_key[1]) >= MAX_FULL_VIEWS_PER_PAGE
+                )
+                if img_key in group_seen_keys or is_symmetric_auto_dup or hit_full_cap:
+                    dedup_image_calls += 1
+                    if hit_full_cap:
+                        dedup_msg = (
+                            f"Dedup: ảnh toàn trang {img_key[0]} (page={img_key[1]}) đã chạm giới hạn "
+                            f"{MAX_FULL_VIEWS_PER_PAGE} lần xem toàn trang trong task này. "
+                            "Hãy dùng dữ liệu đã ghi trong `PinnedFacts` / `/tmp/work_notes.json`, "
+                            "truyền `crop_box`/`rotate_deg`/`enhance='red_stamp'` để soi chi tiết, "
+                            "hoặc lưu bản mới với tên file khác (vd `*_v2.pdf`) nếu file vừa được tạo lại."
+                        )
+                    elif is_symmetric_auto_dup:
+                        dedup_msg = (
+                            f"Dedup: ảnh toàn trang {img_key[0]} (page={img_key[1]}) đã xem trước đó; "
+                            "không tải lại toàn trang chỉ để đổi `enhance='auto'`/`'none'`. "
+                            "Hãy đọc lại `PinnedFacts` / `/tmp/work_notes.json`, hoặc truyền `crop_box`/`rotate_deg`/`enhance='red_stamp'`."
+                        )
+                    else:
+                        dedup_msg = (
+                            f"Dedup: ảnh {img_key[0]} (page={img_key[1]}) đã được xem trước đó với cùng thông số. "
+                            "Không tải lại để tiết kiệm token; hãy dùng dữ liệu đã ghi chú hoặc truyền `crop_box`/`rotate_deg`/`enhance='red_stamp'` nếu cần soi chi tiết."
+                        )
+                    prefilled[idx] = ToolResult(
+                        output=dedup_msg,
+                        is_error=False,
+                        metadata={"dedup_inspect_image": True},
+                    )
+                    continue
+            if img_cap is not None and new_images_scheduled >= img_cap:
+                deferred_image_calls += 1
+                prefilled[idx] = ToolResult(
+                    output=(
+                        f"Deferred: giới hạn tối đa {img_cap} ảnh mới/lượt để tránh phình ngữ cảnh và quá tải TPM. "
+                        "Hãy xử lý & lưu tóm tắt các ảnh trên vào `/tmp/` rồi mới xem tiếp nếu thực sự cần."
+                    ),
+                    is_error=False,
+                    metadata={"deferred_image_burst": True},
+                )
+                continue
+            new_images_scheduled += 1
+            if img_key is not None:
+                image_keys_by_idx[idx] = img_key
+                if seen_image_keys is not None:
+                    group_seen_keys.add(img_key)
+
     for group in groups:
+        _prescreen_group(group.indices)
+
         if group.mode == "parallel":
             exec_indices = [idx for idx in group.indices if idx not in prefilled]
             if len(exec_indices) >= 2:
@@ -1085,14 +1195,22 @@ async def execute_tool_calls_batch(
         for idx in group.indices:
             res = results[idx]
             assert res is not None
+            item = normalized[idx]
             if (
                 seen_image_keys is not None
                 and idx in image_keys_by_idx
                 and not res.is_error
             ):
-                seen_image_keys.add(image_keys_by_idx[idx])
+                _record_image_view(seen_image_keys, image_keys_by_idx[idx])
+            elif (
+                seen_image_keys is not None
+                and group.mode == "sequential"
+                and idx not in prefilled
+                and _may_mutate_visual_files(item, classifier)
+            ):
+                _invalidate_image_view_cache(seen_image_keys)
             if on_result is not None:
-                on_result(normalized[idx], res)
+                on_result(item, res)
 
     final_results = [r for r in results if r is not None]
     error_count = sum(1 for r in final_results if r.is_error)

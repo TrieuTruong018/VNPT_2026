@@ -29,6 +29,7 @@ from track2_harness.compactor import (
     estimate_messages_tokens,
 )
 from track2_harness.critic_gate import env_flag, evaluate_fresh_critic_gate, run_fresh_critic
+from track2_harness.fact_compactor import SUMMARY_SYSTEM_PROMPT, FactCompactor
 from track2_harness.llm_client import (
     ROUND2_SURVIVE_ERRORS_ENV_VAR,
     Round2TransientExhaustedError,
@@ -41,6 +42,7 @@ from track2_harness.llm_client import (
     parse_vnpt_models,
 )
 from track2_harness.offline_packages import provision_offline_openpyxl
+from track2_harness.page_reader import PageReader
 from track2_harness.prompts import BASE_SYSTEM_PROMPT, build_initial_user_prompt
 from track2_harness.protocols import (
     BootstrapInfo,
@@ -912,6 +914,9 @@ class VNPTAgent(BaseAgent):
         parallel_read_max_concurrency: int | None = None,
         parallel_max_images_per_turn: int | None = None,
         enable_pinned_facts: bool = True,
+        enable_fact_compactor: bool = True,
+        enable_speculative_prefetch: bool = True,
+        enable_scan_reader: bool = True,
         bootstrapper: Any | None = None,
         shell_tool: Any | None = None,
         vision_tool: Any | None = None,
@@ -957,6 +962,9 @@ class VNPTAgent(BaseAgent):
         self.parallel_read_max_concurrency = resolve_max_concurrency(parallel_read_max_concurrency)
         self.parallel_max_images_per_turn = resolve_max_images_per_turn(parallel_max_images_per_turn)
         self.enable_pinned_facts = bool(enable_pinned_facts)
+        self.enable_fact_compactor = bool(enable_fact_compactor)
+        self.enable_speculative_prefetch = bool(enable_speculative_prefetch)
+        self.enable_scan_reader = bool(enable_scan_reader)
         self._bootstrapper = bootstrapper
         self._shell_tool = shell_tool
         self._vision_tool = vision_tool
@@ -1028,9 +1036,11 @@ class VNPTAgent(BaseAgent):
 
     async def run(self, instruction: str, environment: Any, context: Any) -> None:
         llm, registry = self._resolve_llm_and_registry()
-        round2_survive = bool(
-            getattr(llm, "round2_survive_errors", False)
-            or is_round2_survive_errors_enabled(
+        llm_round2_flag = getattr(llm, "round2_survive_errors", None)
+        if llm_round2_flag is not None:
+            round2_survive = bool(llm_round2_flag)
+        else:
+            round2_survive = is_round2_survive_errors_enabled(
                 env={
                     ROUND2_SURVIVE_ERRORS_ENV_VAR: (
                         (getattr(self, "_extra_env", None) or {}).get(
@@ -1041,9 +1051,12 @@ class VNPTAgent(BaseAgent):
                     )
                 }
             )
-        )
 
-        bootstrapper = self._bootstrapper or Bootstrapper()
+        bootstrapper = self._bootstrapper or Bootstrapper(
+            instruction=instruction,
+            enable_speculative_prefetch=self.enable_speculative_prefetch,
+            enable_scan_reader=self.enable_scan_reader,
+        )
         shell_tool = self._shell_tool or ShellTool()
         vision_tool = self._vision_tool or VisionTool()
         skill_store = self._skill_store or SkillStore()
@@ -1051,7 +1064,11 @@ class VNPTAgent(BaseAgent):
         gui_factory = self._gui_tool_factory or (
             lambda mode: UnifiedGuiTool(mode=mode, enable_batching=self.enable_gui_batching)  # type: ignore[arg-type]
         )
-        compactor = self._compactor or ContextCompactor(enable_pinned_facts=self.enable_pinned_facts)
+        compactor = self._compactor or (
+            FactCompactor(token_budget=self.token_budget_per_task, enable_pinned_facts=self.enable_pinned_facts)
+            if self.enable_fact_compactor
+            else ContextCompactor(enable_pinned_facts=self.enable_pinned_facts)
+        )
         pinned_tracker = PinnedFactTracker()
         pinned_tracker.observe_instruction(instruction)
 
@@ -1159,6 +1176,7 @@ class VNPTAgent(BaseAgent):
             writer.agent_meta["tool_definitions"] = openai_tools
 
             user_prompt = build_initial_user_prompt(instruction, safe_bootstrap, available_skills)
+            user_prompt += getattr(bootstrap, "documents", "")
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": BASE_SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
@@ -1237,6 +1255,35 @@ class VNPTAgent(BaseAgent):
                 finish_reason = getattr(choice, "finish_reason", None)
                 return {"text": summary_text, "finish_reason": finish_reason}
 
+            async def _ask_flash(system_prompt: str, content: Any, max_tokens: int) -> str:
+                nonlocal total_prompt_tokens, total_completion_tokens, total_cached_tokens
+                answer = await llm.chat_completion(
+                    "flash",
+                    [{"role": "system", "content": system_prompt}, {"role": "user", "content": content}],
+                    enable_thinking=False,
+                    max_tokens=max_tokens,
+                    timeout_sec=min(45.0, max(5.0, (deadline - time.monotonic()) - 5.0)),
+                    deadline_ts=deadline - 5.0,
+                )
+                model_tier_counts["flash"] = model_tier_counts.get("flash", 0) + 1
+                used = _extract_usage(answer) or (0, 0, 0)
+                total_prompt_tokens += used[0]
+                total_completion_tokens += used[1]
+                total_cached_tokens += used[2]
+                return str(getattr(answer.choices[0].message, "content", "") or "")
+
+            async def _write_handover(turns_text: str) -> str:
+                nonlocal latest_scratchpad
+                handover = (await _ask_flash(SUMMARY_SYSTEM_PROMPT, turns_text, 1_800)).strip()
+                latest_scratchpad = handover or latest_scratchpad
+                return handover
+
+            summarizer: Any = _summarize_with_flash
+            if isinstance(compactor, FactCompactor):
+                summarizer = _write_handover
+                if self.enable_scan_reader:
+                    compactor.read_pages_with(PageReader(env, vision_tool, _ask_flash, deadline))
+
             consecutive_errors = 0
             repeated_call_streak = 0
             last_call_sig: str | None = None
@@ -1274,12 +1321,14 @@ class VNPTAgent(BaseAgent):
                 )
                 messages = await compactor.compact_with_llm(
                     messages,
-                    summarizer=_summarize_with_flash,
+                    summarizer=summarizer,
                     last_prompt_tokens=last_prompt_tokens,
                     last_msg_count=last_msg_count,
                     pinned_facts_text=pinned_facts_text,
                     can_retry_ungrounded=lambda: (deadline - time.monotonic()) > 35.0,
                 )
+                for event_text, event in getattr(compactor, "take_events", list)():
+                    writer.record_step("system", event_text, extra=event)
                 llm_summary_count = int(
                     getattr(compactor, "llm_summary_count", llm_summary_count) or 0
                 )
@@ -1464,6 +1513,10 @@ class VNPTAgent(BaseAgent):
                         )
                         break
                     raise
+                except openai.BadRequestError:
+                    if not getattr(compactor, "reduce_images", bool)():
+                        raise
+                    continue
                 except Exception as exc:
                     if round2_survive and is_round2_transient_error(exc):
                         stop_reason = (
@@ -2055,6 +2108,7 @@ class VNPTAgent(BaseAgent):
                                                 )
                                             else:
                                                 critic_scratchpad = latest_scratchpad
+                                            critic_start_ts = time.monotonic()
                                             try:
                                                 outcome = await run_fresh_critic(
                                                     llm=llm,
@@ -2070,6 +2124,13 @@ class VNPTAgent(BaseAgent):
                                                     latest_scratchpad=critic_scratchpad,
                                                 )
                                             except Round2TransientExhaustedError as exc:
+                                                fresh_critic_duration_sec = round(
+                                                    time.monotonic() - critic_start_ts, 3
+                                                )
+                                                fresh_critic_fallback_attempted = (
+                                                    len(exc.tiers_tried) > 1
+                                                )
+                                                fresh_critic_f_hard_used = False
                                                 fail_verdict = (
                                                     "TIMEOUT"
                                                     if exc.stop_reason == "time_budget"

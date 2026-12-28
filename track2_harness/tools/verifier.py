@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import base64
-import bz2
+import inspect
 import json
 import re
 import time
 import unicodedata
 import zlib
 
+from track2_harness.pinned_facts import CODE_PATTERNS, number_ranges
 from track2_harness.protocols import EnvAdapter, ToolResult, ToolSpec, truncate_head_tail
-from track2_harness.tools.bootstrap import APP_DIR, OUTPUT_DIR, SCAN_PY, STATE_DIR
-from track2_harness.tools.shell import exec_with_timeout
+from track2_harness.tools import workbook
+from track2_harness.tools.bootstrap import APP_DIR, OUTPUT_DIR, SCAN_PY, STATE_DIR, packed
+from track2_harness.tools.shell import WEBDOC_DIR, exec_with_timeout
+from track2_harness.tools.webdoc import SENT_FILE, SESSION_FILE
 
 VERIFY_TIMEOUT_SEC = 100
 MAX_HOLDS = 2
@@ -45,8 +48,11 @@ FINISH_TASK_SPEC = ToolSpec(
 
 VERIFY_PY = (
     SCAN_PY
+    + inspect.getsource(number_ranges)
+    + inspect.getsource(workbook)
     + r"""
-import base64, collections, csv, filecmp, hashlib, io, json, pathlib, posixpath, re, shutil, signal, subprocess, sys, tempfile
+import base64, collections, csv, difflib, filecmp, hashlib, io, itertools, json, pathlib, posixpath, re, shutil, signal
+import subprocess, sys, tempfile
 import time
 import unicodedata, zlib
 import xml.etree.ElementTree as ET
@@ -55,13 +61,20 @@ import zipfile
 sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
 csv.field_size_limit(2**31 - 1)
 config = json.loads(zlib.decompress(base64.b85decode(sys.argv[1])))
-errors, warnings, notes, about = [], [], [], {}
+errors, warnings, notes, about, texts = [], [], [], {}, {}
 facts = {name: {} for name in ("schema", "row_counts", "excel_diff", "read_only_diff", "preview")}
 
 MAX_ITEMS = 30
 MAX_BYTES = 100 << 20
 MAX_SOURCE_BYTES = 5 << 20
+MAX_COMPARED_BYTES = 200_000
+MAX_COMPARED_LINES = 3_000
+MAX_CHANGED_LINES = 8
+MAX_SHORT_LIST_CHARS = 100
+CHECK_CHANGES = "CHANGED_LINES: check every changed line above against the task and undo what it does not ask for"
+CODE_HINT = ". Write the code that the documents define (a column or line such as \"Mã ...\"), not a file name, a row number or a sentence"
 MAX_PREVIEW_CHARS = 3000
+MAX_CODES_CHARS = 400
 MIN_SECONDS_FOR_REVIEW = 90
 MIN_SECONDS_FOR_ERROR_HOLD = 45
 TEXT_TYPES = {".txt", ".md", ".html", ".xml", ".log", ".sql", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".toml"}
@@ -103,8 +116,10 @@ def brief(value):
     if isinstance(value, dict):
         return "{" + ", ".join(f"{key}: {brief(item)}" for key, item in value.items()) + "}"
     if isinstance(value, list):
-        more = [f"... {len(value)} items"] if len(value) > 2 else []
-        return "[" + ", ".join([brief(item) for item in value[:2]] + more) + "]"
+        shown = [brief(item) for item in value[: MAX_SHORT_LIST_CHARS + 1]]
+        if len(value) > 2 and sum(map(len, shown)) > MAX_SHORT_LIST_CHARS:
+            shown[2:] = [f"... {len(value)} items"]
+        return "[" + ", ".join(shown) + "]"
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -113,7 +128,20 @@ def plain(text):
     return re.sub(r"[\W_]+", "", text)
 
 
+def list_codes():
+    pattern, not_code = config["codes"]
+    groups = collections.defaultdict(set)
+    for text in texts.values():
+        for code in re.findall(pattern, re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)):
+            if 4 <= len(code) <= 32 and re.search("[0-9]", code) and not re.fullmatch(not_code, code):
+                head, number, tail = re.fullmatch("(.*?)([0-9]*)([^0-9]*)", code).groups()
+                groups[head, tail].add(number)
+    return [f"{head}{{{number_ranges(numbers)}}}{tail}" if len(numbers) > 1 else head + min(numbers) + tail
+            for (head, tail), numbers in sorted(groups.items())]
+
+
 def check_text(path, text):
+    texts[path] = text
     if "\ufffd" in text:
         errors.append(f"BROKEN_TEXT: {path} has {text.count(chr(0xFFFD))} replacement characters (U+FFFD), "
                       "the source was decoded with the wrong encoding")
@@ -143,12 +171,65 @@ def is_copy(path, size):
             if entry[0] == "file":
                 same_sizes[entry[1]].append(name)
     if size not in digests:
-        originals = {name: original_of(name) for name in same_sizes[size]}
-        digests[size] = {(digest(file), kind_of(name)): name for name, file in originals.items() if os.path.isfile(file)}
-    name = digests[size].get((digest(path), kind_of(path))) if digests[size] else None
-    if name:
-        about[path] = [f"exact copy of {name}"]
-    return bool(name)
+        digests[size] = collections.defaultdict(list)
+        for name in sorted(same_sizes[size]):
+            if os.path.isfile(original_of(name)):
+                digests[size][digest(original_of(name)), kind_of(name)].append(name)
+    names = digests[size].get((digest(path), kind_of(path))) if digests[size] else None
+    if names:
+        about[path] = [f"exact copy of {some(names, 3)}" + " (same content)" * (len(names) > 1)]
+    return bool(names)
+
+
+def find_original(path):
+    if str(path) in before:
+        return str(path)
+    names = [name for name, entry in before.items() if entry[0] == "file" and os.path.basename(name) == path.name]
+    names = [name for name in names if os.path.basename(os.path.dirname(name)) == path.parent.name] or names
+    return names[0] if len(names) == 1 else ""
+
+
+def read_lines(path):
+    with open(path, "rb") as f:
+        data = f.read(MAX_COMPARED_BYTES + 1)
+    if len(data) > MAX_COMPARED_BYTES or data.count(b"\n") > MAX_COMPARED_LINES or b"\0" in data:
+        raise ValueError
+    return data.decode("utf-8-sig").splitlines()
+
+
+def cut_around(was, now, width=80):
+    start = max(0, len(os.path.commonprefix([was, now])) - 30) if max(len(was), len(now)) > width else 0
+    return ["..." * (start > 0) + line[start:start + width] + "..." * (len(line) > start + width) for line in (was, now)]
+
+
+def compare_lines(path):
+    name = find_original(path) if before else ""
+    if not name or original_of(name) == str(path):
+        return
+    try:
+        old, new = read_lines(original_of(name)), read_lines(path)
+    except (OSError, ValueError):
+        return
+    rows, same = [], 0
+    for action, start, end, first, last in difflib.SequenceMatcher(None, old, new).get_opcodes():
+        if action == "equal":
+            same += end - start
+            continue
+        for number, (was, now) in enumerate(itertools.zip_longest(old[start:end], new[first:last]), first + 1):
+            if now is None:
+                rows.append(f"  removed: {cut_around(was.strip(), '')[0]}")
+            elif was is None:
+                rows.append(f"  line {number} added: {cut_around(now.strip(), '')[0]}")
+            else:
+                rows.append(f"  line {number}: " + " -> ".join(cut_around(was.strip(), now.strip())))
+    is_table = kind_of(path) in (".csv", ".json", ".jsonl", ".ndjson")
+    if same * 2 < max(len(old), 2) and (is_table or len(rows) > MAX_CHANGED_LINES):
+        return
+    title = f"{len(rows)} line{'s' * (len(rows) > 1)} changed from {name}:" if rows else f"same lines as {name}"
+    if rows and CHECK_CHANGES not in notes:
+        notes.append(CHECK_CHANGES)
+    more = [f"  ... {len(rows) - MAX_CHANGED_LINES} more"] * (len(rows) > MAX_CHANGED_LINES)
+    about[path] = [*(about.get(path, []) if is_table else []), title, *rows[:MAX_CHANGED_LINES], *more]
 
 
 def is_asked(path):
@@ -234,6 +315,31 @@ def looks_right(value, rule):
     return bool(known) and value in rule.get("choices", [value])
 
 
+def input_labels():
+    found = {}
+    for path, entry in (before or {}).items():
+        name = os.path.basename(path)
+        stem = os.path.splitext(name)[0]
+        if entry[0] == "file":
+            for label in (name, stem, *re.findall(r"\d+$", stem)):
+                found.setdefault(label, name)
+    return found
+
+
+def describe_misuse(value, rule):
+    sample, file = rule.get("sample", ""), labels.get(value, "")
+    is_name = file and value != value.upper()
+    misused = {
+        "<mã": is_name or file and value.isdigit() or " " in value.strip(),
+        "<số": is_name,
+        "<tê": file and value != file,
+    }
+    if value in config["quoted"] or not misused.get(sample[:3].lower()):
+        return ""
+    label = f" (only a label of the file {file})" if file else ""
+    return f"{value[:80]!r}{label}, the task shows {sample}"
+
+
 def spread(value, shape):
     if isinstance(value, list):
         return {"items": shape}
@@ -290,6 +396,8 @@ def compare_shape(value, shape, place, broken, odd):
             elif other:
                 if not looks_right(key, other):
                     odd.append(f"key {key!r} of {place} is not like {other['form']!r}")
+                elif describe_misuse(key, other):
+                    odd.append(f"a key of {place} is {describe_misuse(key, other)}")
                 compare_shape(item, other["value"], f"{place}.{key}", broken, odd)
     elif "items" in shape and isinstance(value, list):
         for position, item in enumerate(value):
@@ -301,6 +409,8 @@ def compare_shape(value, shape, place, broken, odd):
     elif kind == "s" and not looks_right(value, shape):
         wanted = f"one of {some(shape['choices'])}" if "choices" in shape else f"the form {shape['form']!r}"
         odd.append(f"{place} is {value[:80]!r}, the task shows {wanted}")
+    elif kind == "s" and describe_misuse(value, shape):
+        odd.append(f"{place} is {describe_misuse(value, shape)}")
 
 
 def check_json(path):
@@ -334,7 +444,8 @@ def check_json(path):
     if broken:
         errors.append(f"JSON_SHAPE: {path} does not follow the sample in the task: {some(broken, 6)}")
     if odd:
-        warnings.append(f"JSON_VALUES: {path} {some(odd, 6)}")
+        hint = CODE_HINT if any("the task shows <m" in problem.lower() for problem in odd) else ""
+        warnings.append(f"JSON_VALUES: {path} {some(odd, 6)}{hint}")
     for key, values in grouped(walk(value)).items():
         check_values(path, f"field {key!r}", key, values)
         if not odd:
@@ -456,12 +567,7 @@ def check_lines(path, text):
 
 
 KINDS = {"s": "text", "n": "a number", "b": "true or false", "z": "null"}
-MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
-CELL_ERROR = re.compile(r"#(REF!|VALUE!|DIV/0!|NUM!|NULL!|NAME\?|N/A)|Err:\d{3}")
 EMPTY_MARK = re.compile(r"nan|nat|none|null|undefined|<[^<>@]*>|\.{3}|\u2026|todo|tbd|\[object object\]", re.I)
-TEXT_KINDS = ("s", "str", "inlineStr")
-DATE_FORMATS = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}
 DATE_TEXT = re.compile(r"\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|\d{4}[/.-]\d{1,2}[/.-]\d{1,2}(?:[ T].*)?")
 NOTHING = re.compile(r"'?(?:\W*|todo|tbd|n/?a|nan|null|none|x+)", re.I)
 MONEY_TEXT = re.compile(
@@ -480,7 +586,6 @@ CODE_TITLE = re.compile(
     "|chung|phi\u1ebfu|phieu|th\u1ebb|the|\u0111i\u1ec7n|dien|\u0111t|dt|t\u00e0i|tai|serial|seri))(?!\\w)", re.I
 )
 TOTAL_ROW = re.compile("(?:t\u1ed5ng(?! c\u00f4ng ty| c\u1ee5c)|c\u1ed9ng|total|subtotal)\\b", re.I)
-CELL_REF = re.compile(r"(?<![\w.$'])(\$?[A-Z]{1,3})(\$?)(\d+)(?![\w(!'])")
 FORMULA_NUMBER = re.compile(r"(?<![\w.$])(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?(?![\w.])")
 RANGE_REF = re.compile(r"(?:('(?:[^']|'')+'|[^\W\d][\w.]*)!)?\$?([A-Z]{1,3})\$?(\d+):\$?[A-Z]{1,3}(\$?)(\d+)(?![\w(])")
 VOLATILE = re.compile(r"\b(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY|OFFSET|INDIRECT|CELL|INFO)\(")
@@ -498,115 +603,7 @@ RECALC_ALWAYS = '''<?xml version="1.0" encoding="UTF-8"?>
 '''
 
 
-class Cell(collections.namedtuple("Cell", "sheet column row kind text formula is_date")):
-    __slots__ = ()
-
-    @property
-    def ref(self):
-        return f"{self.sheet}!{self.column}{self.row}"
-
-    @property
-    def is_text(self):
-        return self.formula is None and self.kind in TEXT_KINDS
-
-    @property
-    def is_number(self):
-        return self.formula is None and self.kind in (None, "n")
-
-    @property
-    def content(self):
-        if self.formula is not None:
-            return "=" + re.sub(r"\s", "", self.formula)
-        if self.kind in TEXT_KINDS:
-            return "'" + self.text
-        try:
-            return format(float(self.text) + 0.0, ".12g")
-        except ValueError:
-            return self.text
-
-    def pattern(self):
-        return CELL_REF.sub(lambda m: m[1] + (m[2] + m[3] if m[2] else f"[{int(m[3]) - self.row}]"), self.formula or "")
-
-    def is_like(self, other):
-        if self.formula is not None and other.formula is not None:
-            return self.pattern() == other.pattern()
-        return self.is_text and other.is_text or self.is_number and other.is_number
-
-
-def date_styles(z):
-    if "xl/styles.xml" not in z.namelist():
-        return []
-    root = ET.fromstring(z.read("xl/styles.xml"))
-    codes = {int(f.get("numFmtId")): f.get("formatCode") or "" for f in root.iter(MAIN + "numFmt")}
-    styles = []
-    for xf in root.iterfind(f"{MAIN}cellXfs/{MAIN}xf"):
-        number = int(xf.get("numFmtId") or 0)
-        code = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', "", codes.get(number, "")).lower()
-        styles.append(bool(re.search("[dmyh]", code)) if number in codes else number in DATE_FORMATS)
-    return styles
-
-
-def column_name(number):
-    name = ""
-    while number:
-        number, rest = divmod(number - 1, 26)
-        name = chr(65 + rest) + name
-    return name
-
-
-class Book:
-    def __init__(self, path):
-        self.sheets, self.cells = [], []
-        with zipfile.ZipFile(path) as z:
-            self.read(z)
-        self.values = {cell.ref: cell.content for cell in self.cells}
-        self.columns, self.rows = collections.defaultdict(dict), collections.defaultdict(dict)
-        for cell in self.cells:
-            self.columns[cell.sheet, cell.column][cell.row] = cell
-            self.rows[cell.sheet].setdefault(cell.row, []).append(cell)
-        self.titles, self.title_rows = {}, {}
-        for sheet, rows in self.rows.items():
-            widest = max(map(len, rows.values()))
-            for number in sorted(rows):
-                line = rows[number]
-                if 2 * len(line) >= max(4, widest) and line[0].is_text and all(c.formula is None for c in line):
-                    self.titles.update({(sheet, cell.column): cell.text.strip() for cell in line})
-                    self.title_rows[sheet] = number
-                    break
-
-    def read(self, z):
-        shared = []
-        if "xl/sharedStrings.xml" in z.namelist():
-            for item in ET.fromstring(z.read("xl/sharedStrings.xml")).iter(MAIN + "si"):
-                shared.append("".join(t.text or "" for t in item.iter(MAIN + "t")))
-        dates = date_styles(z)
-        rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
-        for sheet in ET.fromstring(z.read("xl/workbook.xml")).iter(MAIN + "sheet"):
-            name = sheet.get("name")
-            self.sheets.append(name)
-            part = posixpath.normpath(posixpath.join("/xl", rels[sheet.get(REL_ID)])).lstrip("/")
-            if not part.startswith("xl/worksheets/"):
-                continue
-            row = 0
-            for line in ET.fromstring(z.read(part)).iter(MAIN + "row"):
-                row = int(line.get("r") or row + 1)
-                for position, c in enumerate(line.iter(MAIN + "c"), 1):
-                    kind, text, formula = c.get("t"), c.findtext(MAIN + "v") or "", c.find(MAIN + "f")
-                    if kind == "s" and text:
-                        text = shared[int(text)]
-                    elif kind == "inlineStr":
-                        text = "".join(t.text or "" for t in c.iter(MAIN + "t"))
-                    code = None if formula is None else formula.text or ""
-                    if code and code.rstrip("()") in ("TRUE", "FALSE"):
-                        kind, text, code = "b", str(int(code[0] == "T")), None
-                    elif code and CELL_ERROR.fullmatch(code):
-                        kind, text, code = "e", code, None
-                    if text or code is not None:
-                        column, number = re.fullmatch(r"([A-Z]*)(\d*)", c.get("r") or "").groups()
-                        style = int(c.get("s") or 0)
-                        self.cells.append(Cell(name, column or column_name(position), int(number or row), kind, text, code,
-                                               style < len(dates) and dates[style]))
-
+class Book(Workbook):
     def key(self, sheet, column):
         return sheet, plain(self.titles.get((sheet, column), "")) or column
 
@@ -1133,6 +1130,14 @@ try:
         before = json.load(f)
 except (OSError, ValueError):
     pass
+report_file = os.path.join(config["state"], "last_report.json")
+holds, last = 0, {"files": {}}
+try:
+    with open(report_file, encoding="utf-8") as f:
+        holds, last = json.load(f)
+except (OSError, ValueError):
+    pass
+labels = input_labels()
 source_folders = [path for path, entry in (before or {}).items()
                   if entry[0] == "dir" and os.path.dirname(path) == config["app"].rstrip("/\\")]
 read_source_books()
@@ -1142,9 +1147,14 @@ check_folders()
 missing = [path for path in config["expected"] if not os.path.exists(path)]
 source_names = {os.path.basename(path) for path in before or scan(config["app"], config["output"])}
 missing += [name for name in config["names"] if name not in source_names and all(p.name != name for p in files)]
-for path in missing:
-    errors.append(f"MISSING_FILE: {path} is mentioned in the task or summary but does not exist")
-if not files and config["wants_output"] and not missing:
+claimed = [path for path in config["claimed"] if path not in last["files"] and not os.path.exists(path)]
+errors += [f"MISSING_FILE: {path} is asked for in the task but does not exist" for path in missing]
+errors += [f"MISSING_FILE: {path} is named in the summary but does not exist" for path in claimed]
+if config["web"] and not os.path.exists(config["sent"]):
+    warnings.append(f"NOTHING_SENT: no successful change on {config['web']} was seen yet. What the task asks to create, approve, "
+                    "apply or send there must really be done, DONE in a file is not enough. Look at the page first and never send "
+                    "the same thing twice. If it is already done or nothing has to be changed there, call finish_task again")
+if not files and config["wants_output"] and not missing + claimed:
     errors.append(f"NO_OUTPUT: {out} has no files but the task asks for results there")
 elif not files:
     notes.append(f"NO_OUTPUT: {out} has no files (fine only if the task changes data in an application)")
@@ -1183,6 +1193,8 @@ for p in files + edited:
             check_text(p, text)
             check_bom(p, text)
             check_lines(p, text)
+        if kind not in MAGIC:
+            compare_lines(p)
     except UnicodeDecodeError as exc:
         where = f"{p} is not valid UTF-8 (byte {exc.start})"
         (warnings if kind in TEXT_TYPES else errors).append(f"NOT_UTF8: {where}")
@@ -1198,17 +1210,9 @@ finally:
 for problems in (errors, warnings):
     problems[:] = [problem for problem in problems if problem.partition(":")[0] not in config["skipped"]]
 report = {"problems": errors + warnings, "files": scan(config["output"], "")}
-report_file = os.path.join(config["state"], "last_report.json")
-holds, repeated = 0, False
-try:
-    with open(report_file, encoding="utf-8") as f:
-        holds, last = json.load(f)
-    repeated = last == report
-except (OSError, ValueError):
-    pass
 left = seconds_left()
 review = (warnings or (config["confirm"] and files)) and left > MIN_SECONDS_FOR_REVIEW
-can_hold = not repeated and holds < config["holds"]
+can_hold = last != report and holds < config["holds"]
 hold = bool(errors and left > MIN_SECONDS_FOR_ERROR_HOLD or review) and can_hold
 if errors and can_hold and not hold:
     notes.append(f"OUT_OF_TIME: about {max(0, left):.0f} seconds left, too late for another round, accepted as it is")
@@ -1233,6 +1237,9 @@ for title, paths in [("OUTPUT_FILES", files)] + [("EDITED_SOURCE_FILES", edited)
                     facts["preview"].setdefault(str(p), []).append(line)
     if len(paths) > MAX_ITEMS:
         print(f" ... +{len(paths) - MAX_ITEMS} more files")
+output_codes = ", ".join(list_codes())
+if 0 < len(output_codes) <= MAX_CODES_CHARS:
+    print("CODES=" + output_codes)
 for title, mark, items in (("ERRORS", "!", errors), ("WARNINGS", "?", warnings), ("NOTES", "-", notes)):
     if items:
         print(title + ":")
@@ -1315,6 +1322,7 @@ _NOT_GRADED_RE = re.compile(
     re.I,
 )
 _EXAMPLE_RE = re.compile(r"(?:\bví dụ|\bvd|\bchẳng hạn|e\.g\.)\W*(?:\w+\s+){0,3}$", re.I)
+_REMOVED_RE = re.compile(r"\b(?:xóa|xoá|gỡ|dọn|loại bỏ|deleted?|removed?|cleaned)\b", re.I)
 _READ_BEFORE_RE = re.compile(
     rf"\b(?:đọc|mở|xem|từ|theo|dựa trên|dựa vào|đối chiếu|so với|lưu ý|trong)\s+(?:(?:{_WORDS}|bảng|mẫu|với)\s+)*$", re.I
 )
@@ -1508,6 +1516,7 @@ _JSON_TOKEN_RE = re.compile(
 _SAMPLE_TEXT_RE = re.compile(r"[<…]|\.{2,}|x{2,}|^[A-Z]{1,6}[-_]\d+$", re.I)
 _SAMPLE_KEY_RE = re.compile(rf"(?i:{_SAMPLE_TEXT_RE.pattern})|^[A-Z]{{1,6}}\d*$|^[\d/.-]+$|\.[a-z]{{2,4}}$")
 _SAMPLE_CODE_RE = re.compile(r"([A-Z]{1,6}[-_/])(?:\.{2,}|…|x{2,}|\d+)", re.I)
+_SAMPLE_NAME_RE = re.compile(r"\s*<\s*((?:mã|số|tên (?:tệp|file))(?![^\W_])[^<>]*)>\s*", re.I)
 _DATE_PART = r"(?:yyyy|yy|mm|dd|hh|ss)(?!(?!Thh|Z\b)[a-z\d])"
 _DATE_SHAPE_RE = re.compile(
     rf"(?<![a-z\d]){_DATE_PART}(?:(?:[-/.:]|T|,?[ ]){_DATE_PART}|(?<=[a-z]):\d\d|[+]\d\d:\d\d|Z\b)+", re.I
@@ -1809,16 +1818,23 @@ def find_pattern(sample: str) -> dict[str, str]:
     return {"form": sample, "like": code[1] + ".+"} if code else {}
 
 
+def find_name_sample(sample: str) -> dict[str, str]:
+    match = _SAMPLE_NAME_RE.fullmatch(sample)
+    return {"sample": f"<{match[1][:60]}>"} if match else {}
+
+
 def merge_shapes(shapes: list[dict[str, object]]) -> dict[str, object]:
     nested = [shape for shape in shapes if "keys" in shape or "items" in shape]
     if len(shapes) == 1 and shapes[0].get("types") == "z":
         return {}
     if len(shapes) == 1 or nested:
         return {**(nested or shapes)[0], **({"null": True} if 0 < len(nested) < len(shapes) else {})}
+    samples = [str(shape.get("sample", "")) for shape in shapes]
+    named = {"sample": samples[0]} if samples[0] and len({sample[:3].lower() for sample in samples}) == 1 else {}
     if not all("types" in shape for shape in shapes):
-        return {}
+        return named
     texts = [shape for shape in shapes if "text" in shape]
-    merged: dict[str, object] = {"types": "".join(sorted({kind for shape in shapes for kind in shape["types"]}))}
+    merged: dict[str, object] = {"types": "".join(sorted({kind for shape in shapes for kind in shape["types"]})), **named}
     if len(texts) > 1 and all(shape["text"] for shape in texts):
         merged["choices"] = [shape["text"] for shape in texts]
     elif len(texts) == 1:
@@ -1828,7 +1844,7 @@ def merge_shapes(shapes: list[dict[str, object]]) -> dict[str, object]:
 
 def is_map(keys: dict[str, object], example: bool) -> bool:
     named = all(re.fullmatch(r"[a-z]\w*", key, re.ASCII) for key in keys)
-    alike = len(keys) > 1 and len({re.sub(r'"text": "[^"]*"', "", json.dumps(shape)) for shape in keys.values()}) == 1
+    alike = len(keys) > 1 and len({re.sub(r'(?:, )?"(?:text|sample)": "[^"]*"', "", json.dumps(shape)) for shape in keys.values()}) == 1
     return alike and (example or not named) or example and not named
 
 
@@ -1872,7 +1888,7 @@ def read_json_shape(text: str, example: bool = False) -> dict[str, object] | Non
                     raise ValueError(token)
                 name = json.loads(token) if kind == "text" else token
                 if _SAMPLE_KEY_RE.search(name):
-                    shape["other"] = {**find_pattern(name), "value": read_value()}
+                    shape["other"] = {**find_pattern(name), **find_name_sample(name), "value": read_value()}
                 else:
                     shape["keys"][name] = read_value()
             if is_map(shape["keys"], example):
@@ -1882,13 +1898,14 @@ def read_json_shape(text: str, example: bool = False) -> dict[str, object] | Non
         if kind == "text":
             sample = json.loads(token)
             is_blank = _SAMPLE_TEXT_RE.search(sample) or not sample.strip()
-            return {"types": "sz" if "null" in sample else "s", "text": "" if is_blank else sample, **find_pattern(sample)}
+            types = "sz" if "null" in sample else "s"
+            return {"types": types, "text": "" if is_blank else sample, **find_pattern(sample), **find_name_sample(sample)}
         if kind == "blank" and re.match(r"<\s*(?:số|tổng)\b(?!.*\b(?:mã|hiệu|hóa đơn|điện thoại|tài khoản)\b)", token, re.I):
             return {"types": "nz" if "null" in token else "n"}
         if kind in ("number", "bool", "null"):
             return {"types": {"number": "n", "bool": "b", "null": "z"}[kind]}
         if kind in ("blank", "more"):
-            return {}
+            return find_name_sample(token)
         raise ValueError(token)
 
     def without_samples(shape: dict[str, object]) -> dict[str, object]:
@@ -2207,15 +2224,24 @@ def find_skipped_checks(text: str) -> list[str]:
     return skipped
 
 
+def find_web_app(text: str) -> str:
+    address = re.search(r"https?://(?!gui\.)[\w-]+\.local(?::\d+)?", text)
+    return address[0] if address and SESSION_FILE in text else ""
+
+
 def read_task(instruction: str, summary: str) -> dict[str, object]:
     text = unicodedata.normalize("NFC", instruction)
     if len(text) > MAX_TASK_CHARS:
         text = f"{text[: MAX_TASK_CHARS // 2]}\n{text[-MAX_TASK_CHARS // 2 :]}"
     sentences = split_sentences(text)
+    expected = find_output_paths(text)
+    claimed = find_output_paths(*(s for s in split_sentences(summary) if not _REMOVED_RE.search(s)))
     return {
-        "expected": find_output_paths(text, summary),
+        "expected": expected,
+        "claimed": [path for path in claimed if path not in expected],
         **find_requested_places(text),
         "blank_answers": find_blank_answers(text),
+        "web": find_web_app(text),
         "names": find_output_names(text),
         "folders": find_output_folders(text),
         "copies": [folder for s in sentences if _SAME_NAMES_RE.search(s) for folder in _OUTPUT_FOLDER_RE.findall(s)],
@@ -2239,9 +2265,8 @@ def read_task(instruction: str, summary: str) -> dict[str, object]:
 
 
 def build_verify_command(config: dict[str, object]) -> str:
-    script = base64.b85encode(bz2.compress(VERIFY_PY.encode(), 9)).decode()
     data = base64.b85encode(zlib.compress(json.dumps(config).encode(), 9)).decode()
-    return f"python3 -c 'import base64,bz2;exec(bz2.decompress(base64.b85decode(\"{script}\")))' '{data}'"
+    return f"python3 -c {packed(VERIFY_PY)} '{data}'"
 
 
 def _trim(value: object, items: int, chars: int) -> object:
@@ -2299,11 +2324,13 @@ class OutputVerifier:
             "app": APP_DIR,
             "output": OUTPUT_DIR,
             "state": STATE_DIR,
+            "sent": f"{WEBDOC_DIR}/{SENT_FILE}",
             "read_only": read_only,
             "confirm": self.always_confirm,
             "holds": MAX_HOLDS,
             "held": self._held,
             "elapsed": round(time.monotonic() - self._started),
+            "codes": CODE_PATTERNS,
             "budget": TIME_BUDGET_SEC,
         }
         res = await exec_with_timeout(env, build_verify_command(config), VERIFY_TIMEOUT_SEC)

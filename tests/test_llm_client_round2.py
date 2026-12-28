@@ -696,3 +696,97 @@ def test_fresh_critic_exhausted_fails_open_cleanly(tmp_path: pathlib.Path, mock_
     assert ctx.metadata["fresh_critic_used"] is True
     assert ctx.metadata["fresh_critic_verdict"] == "API_ERROR"
     assert ctx.metadata["round2_survive_errors"] is True
+
+
+def test_explicit_round2_false_not_overridden_by_env(
+    tmp_path: pathlib.Path, mock_env: Any, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv(ROUND2_SURVIVE_ERRORS_ENV_VAR, "1")
+
+    async def _fast_sleep(_sec: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+
+    async def _create(**kwargs: Any) -> Any:
+        raise _make_429("1")
+
+    fake_openai = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_create)))
+    client = VNPTLLMClient(
+        api_key="sk-test",
+        base_url="https://example.test/v1",
+        registry=_REG,
+        max_attempts=1,
+        rate_limit_waits=(0.01,),
+        round2_survive_errors=False,
+        client=fake_openai,
+    )
+    assert client.round2_survive_errors is False
+
+    agent = VNPTAgent(
+        logs_dir=tmp_path / "explicit_false",
+        llm_client=client,
+        bootstrapper=_FakeBootstrapper(),
+        shell_tool=_FakeShellTool(),
+        skill_store=_FakeSkillStore(),
+        verifier=_FakeVerifier(),
+    )
+    ctx = _FakeContext()
+    with pytest.raises(openai.RateLimitError):
+        asyncio.run(agent.run("Test explicit false", mock_env, ctx))
+    assert ctx.metadata["round2_survive_errors"] is False
+
+
+def test_fresh_critic_exhausted_records_duration_and_fallback_metadata(
+    tmp_path: pathlib.Path, mock_env: Any
+):
+    class _CriticPartialFallbackLLM:
+        round2_survive_errors = True
+        registry = _REG
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def chat_completion(
+            self, tier: str, messages: list[dict[str, Any]], **kwargs: Any
+        ) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                return _make_resp(
+                    content="finishing",
+                    tool_calls=[("f1", "finish_task", {"summary": "all outputs ready"})],
+                    finish_reason="tool_calls",
+                )
+            raise Round2TransientExhaustedError(
+                "critic failed after fallback",
+                stop_reason="api_error_exhausted",
+                last_error=_make_status_err(503),
+                tiers_tried=("pro", "swift"),
+            )
+
+    risky_verifier = _FakeVerifier(
+        ToolResult(
+            output="[finish_verify ok=True]\nWARN: minor check warning",
+            is_error=False,
+            metadata={"check_completed": True, "warnings": ["minor check warning"]},
+        )
+    )
+    agent = VNPTAgent(
+        logs_dir=tmp_path / "critic_meta",
+        llm_client=_CriticPartialFallbackLLM(),
+        bootstrapper=_FakeBootstrapper(),
+        shell_tool=_FakeShellTool(),
+        skill_store=_FakeSkillStore(),
+        verifier=risky_verifier,
+        enable_fresh_critic=True,
+        enable_conditional_critic_gate=True,
+    )
+    ctx = _FakeContext()
+    asyncio.run(agent.run("Critic metadata task", mock_env, ctx))
+
+    assert ctx.metadata["finished"] is True
+    assert ctx.metadata["fresh_critic_verdict"] == "API_ERROR"
+    assert isinstance(ctx.metadata["fresh_critic_duration_sec"], float)
+    assert ctx.metadata["fresh_critic_duration_sec"] >= 0.0
+    assert ctx.metadata["fresh_critic_fallback_attempted"] is True
+    assert ctx.metadata["fresh_critic_f_hard_used"] is False

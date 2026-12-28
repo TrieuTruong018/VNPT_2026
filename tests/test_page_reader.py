@@ -1,0 +1,570 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import shlex
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from track2_harness import page_reader
+from track2_harness.agent import VNPTAgent
+from track2_harness.fact_compactor import FactCompactor, _new_downloads, estimate_messages_tokens
+from track2_harness.page_reader import COPY_PATH, LIST_PY, Page, PageReader, View, split_reply, trim
+from track2_harness.pinned_facts import PinnedFacts
+from track2_harness.protocols import BootstrapInfo, ExecResult, ImagePayload, ToolResult
+from track2_harness.tools.bootstrap import describe_documents
+
+TASK = "=== NHIỆM VỤ ===\nLọc phiếu HS-201.\n\n=== ẢNH CHỤP MÔI TRƯỜNG (TURN 0) ===\ncwd=/app\n"
+FORM = "/app/files/phieu_{:02}.pdf"
+RULES = "/app/files/quy_che.pdf"
+SCANS = "PDF chỉ là ảnh scan, không có lớp chữ (19 trang): /app/files/phieu_{01..06}.pdf (3 trang/file), /app/files/quy_che.pdf (1 trang/file)"
+
+
+def picture(red, green, size=(640, 400), box=(100, 100, 300, 200)):
+    page = Image.new("RGB", size, "white")
+    page.paste((red, green, 50), box)
+    buffer = io.BytesIO()
+    page.save(buffer, "PNG")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def url_of(red, green, **options):
+    return "data:image/png;base64," + picture(red, green, **options)
+
+
+def text_of_page(file, page):
+    if file == 99:
+        return "QUY CHẾ\nChỉ nhận phiếu có dấu tích"
+    return f"PHIẾU #{file:02} trang {page}\nMã HS-{200 + file}\nĐọc đủ cả ba trang rồi mới kết luận, không được bỏ sót trang nào."
+
+
+class Office:
+    def __init__(self, files=6, pages=3):
+        self.listing = {FORM.format(n): dict.fromkeys(range(1, pages + 1), "") for n in range(1, files + 1)} | {RULES: {1: ""}}
+        self.downloads = {}
+        self.opened, self.saved, self.asked = [], {}, []
+        self.broken = lambda number: False
+        self.skip = lambda file, page: False
+        self.delay = 0
+
+    async def exec(self, command, timeout_sec=None):
+        folder, *names = shlex.split(command)[6:]
+        found = {path: pages for path, pages in self.downloads.items() if {path, path.rpartition("/")[2]} & {*names}} if names else self.listing
+        assert "python3 -B -c" in command and folder == ("/tmp" if names else folder)
+        return ExecResult(json.dumps(found), "", 0)
+
+    async def upload_file(self, source, target):
+        with open(source, encoding="utf-8") as copy:
+            self.saved[target] = copy.read()
+
+    async def inspect_image(self, env, path, page=1, crop_box=None, **options):
+        self.opened.append((path, page))
+        file = 99 if path == RULES else int(path[-6:-4])
+        image = ImagePayload("image/png", picture(file, page), 640, 400, source_ref=f"{path}#page={page}")
+        shown = f"(orig=640x400, sent=640x400, fmt=image/png, crop={crop_box}, rot={options.get('rotate_deg', 0)}, enhance=none, est_tokens~250)"
+        return ToolResult(output=f"Loaded image {path}#page={page} {shown}", images=(image,))
+
+    async def ask(self, prompt, content, max_tokens):
+        assert "máy chép chữ" in prompt and 300 < max_tokens <= 6_000
+        images = [part["image_url"]["url"] for part in content if part["type"] == "image_url"]
+        self.asked.append(len(images))
+        await asyncio.sleep(self.delay)
+        if self.broken(len(self.asked)):
+            raise RuntimeError("máy bận")
+        rows = []
+        for number, url in enumerate(images, 1):
+            page = Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2])))
+            file, page_number, _ = page.getpixel((page.width // 2, page.height // 2))
+            if not self.skip(file, page_number):
+                rows.append(f"=== ẢNH {number} ===\n{text_of_page(file, page_number)}")
+        return "\n\n".join(rows)
+
+    def reader(self, **options):
+        return PageReader(self, self, self.ask, **options)
+
+
+def view(file, page):
+    return {Page(RULES if file == 99 else FORM.format(file), page): View(url_of(file, page))}
+
+
+async def test_one_opened_page_brings_every_page_of_the_folder():
+    office = Office()
+    reader = office.reader()
+    fresh = await reader.read(view(2, 1))
+    assert len(fresh) == len(reader.texts) == 19 and fresh[0] == Page(FORM.format(2), 1)
+    assert reader.texts[Page(FORM.format(5), 3)].startswith("PHIẾU #05 trang 3\nMã HS-205")
+    assert sorted(office.asked) == [7, 12] and (FORM.format(2), 1) not in office.opened
+    assert office.saved[COPY_PATH].count("=== /app/files/") == 19 and f"=== {RULES}#page=1 ===\nQUY CHẾ" in office.saved[COPY_PATH]
+    assert await reader.read(view(3, 1)) == [] and len(office.asked) == 2
+
+
+async def test_a_page_left_out_is_asked_again_once():
+    office = Office(files=2)
+    office.skip = lambda file, page: page == 2 and len(office.asked) == 1 or (file, page) == (1, 3)
+    reader = office.reader()
+    await reader.read(view(1, 1))
+    assert office.asked == [7, 3] and set(office.listing[FORM.format(1)]) - {page.number for page in reader.texts if page.path == FORM.format(1)} == {3}
+    await reader.read(view(2, 1))
+    assert len(office.asked) == 2
+
+
+async def test_a_broken_model_is_left_alone_and_the_rest_is_read_later():
+    office = Office(files=8)
+    office.broken = lambda number: True
+    reader = office.reader()
+    assert await reader.read(view(1, 1)) == [] and not office.saved
+    assert 3 <= len(office.asked) <= 6
+    asked = len(office.asked)
+    assert await reader.read(view(2, 1)) == [] and len(office.asked) == asked
+
+    office = Office(files=8)
+    office.broken = lambda number: number == 1
+    reader = office.reader()
+    assert len(await reader.read(view(1, 1))) == 25
+
+
+async def test_slow_reading_stops_in_time_and_goes_on_at_the_next_view(monkeypatch):
+    monkeypatch.setattr(page_reader, "READ_SECONDS", 0.6)
+    office = Office(files=8)
+    office.delay = 30
+    reader = office.reader()
+    assert await reader.read(view(1, 1)) == []
+    office.delay = 0
+    assert len(await reader.read(view(99, 1))) == 25
+
+    office = Office()
+    assert await office.reader(deadline=0.0).read(view(1, 1)) == [] and not office.asked
+
+
+async def test_reading_stops_at_the_token_limit(monkeypatch):
+    monkeypatch.setattr(page_reader, "MAX_TOTAL_TOKENS", 1_000)
+    office = Office(files=9)
+    reader = office.reader()
+    await reader.read(view(1, 1))
+    assert 10 <= len(reader.texts) <= 20
+    await reader.read(view(9, 3))
+    assert reader.texts[Page(FORM.format(9), 3)].startswith("PHIẾU #09 trang 3")
+
+
+async def test_a_turned_page_is_copied_again_and_own_results_are_not():
+    office = Office(files=1)
+    reader = office.reader()
+    await reader.read(view(1, 1))
+    page = Page(FORM.format(1), 1)
+    assert await reader.read({page: View(url_of(7, 1), "90")}) == [page] and "#07" in reader.texts[page]
+    assert await reader.read({Page("/app/output/bieu_do.png", 1): View(url_of(1, 1))}) == []
+
+
+async def test_downloads_are_copied_and_their_text_layer_costs_nothing():
+    office = Office(files=2)
+    office.downloads = {"/tmp/thu_01.pdf": {1: "THƯ MỜI | Mã HS-900", 2: ""}, "/tmp/thu_02.pdf": {1: "LÀM RÕ"}}
+    reader = office.reader()
+    fresh = await reader.read({}, ["thu_01.pdf", "la.png"])
+    assert fresh == [Page("/tmp/thu_01.pdf", 1), Page("/tmp/thu_01.pdf", 2)] and office.asked == [1]
+    assert reader.texts[fresh[0]] == "THƯ MỜI | Mã HS-900" and "trang 2" in reader.texts[fresh[1]]
+    assert await reader.read({}, ["thu_01.pdf"]) == [] and await reader.read({}, []) == []
+    assert await reader.read({}, ["thu_01.pdf", "thu_02.pdf"]) == [Page("/tmp/thu_02.pdf", 1)] and office.asked == [1]
+    assert len(await reader.read(view(1, 1))) == 7
+
+
+FAKE_POPPLER = """
+import subprocess, types
+def run(command, **options):
+    name = command[-2] if command[0] == "pdftotext" else command[-1]
+    pages = {"thu": ["Kính gửi quý công ty đã kiể    m toán,  mời dự thầu"], "dau": ["Kính gửi quý công ty đã duyệt"], "ma": ["Céng ty cæ phÇn"], "scan": ["", ""],
+             "dai": ["Điều khoản đã ký kết"] * 4}[name.replace("\\\\", "/").rpartition("/")[2][:-4]]
+    images = "page num\\n----\\n" + "1 0 image\\n" * ("dau" in name)
+    return types.SimpleNamespace(stdout=("".join(page + "\\f" for page in pages) if command[0] == "pdftotext" else images).encode())
+subprocess.run = run
+"""
+
+
+def test_the_list_script_trusts_only_a_clean_text_layer(tmp_path):
+    for name in ("thu.pdf", "dau.pdf", "ma.pdf", "scan.pdf", "dai.pdf", "khac.png", "anh.png"):
+        (tmp_path / name).write_bytes(b"x")
+
+    def listed(*names):
+        command = [sys.executable, "-X", "utf8", "-c", FAKE_POPPLER + LIST_PY, str(tmp_path), *names]
+        done = subprocess.run(command, capture_output=True, text=True, check=True, encoding="utf-8")
+        return {path.replace("\\", "/").rpartition("/")[2]: pages for path, pages in json.loads(done.stdout).items()}
+
+    assert listed("thu.pdf", "dau.pdf", "ma.pdf", "scan.pdf", "dai.pdf", "anh.png") == {
+        "thu.pdf": {"1": "Kính gửi quý công ty đã kiể m toán, | mời dự thầu"},
+        "dau.pdf": {"1": ""},
+        "ma.pdf": {"1": ""},
+        "scan.pdf": {"1": "", "2": ""},
+        "dai.pdf": {},
+        "anh.png": {"1": ""},
+    }
+    assert {name for name, pages in listed().items() if pages} == {"scan.pdf", "khac.png", "anh.png"}
+    assert listed("/khong/co.pdf") == {}
+
+
+def test_the_list_script_finds_pictures_but_not_results(tmp_path):
+    for name in ("anh_1.png", "con/anh_2.JPG", "ghi_chu.txt", ".an/anh_3.png", "_vnpt_pdf_p1.png", "hong.pdf"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(b"x")
+    done = subprocess.run([sys.executable, "-c", LIST_PY, str(tmp_path)], capture_output=True, text=True, check=True)
+    assert {path.replace("\\", "/").removeprefix(tmp_path.as_posix()): pages for path, pages in json.loads(done.stdout).items()} == {
+        "/anh_1.png": {"1": ""},
+        "/con/anh_2.JPG": {"1": ""},
+    }
+
+
+def test_blank_margins_are_cut_before_sending():
+    small = trim(url_of(1, 1, size=(1300, 900), box=(100, 100, 400, 300)))
+    assert small.tokens == 332 * 232 // 1024 and small.url.startswith("data:image/png;base64,")
+    full = url_of(1, 1, size=(600, 400), box=(5, 5, 590, 390))
+    assert trim(full).url == full
+    assert trim(url_of(1, 1, box=(0, 0, 0, 0))) is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "count", "texts"),
+    [
+        ("=== ẢNH 1 ===\nA\n\n=== ẢNH 2 ===\n| Mã | Hiệu lực |\n|---|---|\n| HS-1 | ☑ |", 2, {1: "A", 2: "Mã | Hiệu lực\nHS-1 | ✓"}),
+        ("**ẢNH 1**\nA\nẢNH 3:\nC\n=== ẢNH 9 ===\nlạ", 3, {1: "A", 3: "C"}),
+        ("=== ẢNH 1 ===\nKý | √ | ✔️\nDấu | ✖ | □\n4 đêm × 610.000 đ", 1, {1: "Ký | ✓ | ✓\nDấu | ✗ | ☐\n4 đêm × 610.000 đ"}),
+        ("Chỉ một dòng", 1, {1: "Chỉ một dòng"}),
+        ("Không đánh số", 2, {}),
+        ("=== ẢNH 1 ===\n" + "lặp\n" * 500, 1, {1: "lặp\nlặp\nlặp"}),
+    ],
+)
+def test_the_reply_is_split_by_page(reply, count, texts):
+    assert split_reply(reply, count) == texts
+
+
+async def test_the_block_names_every_page_and_repeats_nothing():
+    office = Office(files=20)
+    reader = office.reader()
+    await reader.read(view(1, 1))
+    block = reader.render()
+    assert block.count("không được bỏ sót trang nào") == 3 and "quy_che.pdf: QUY CHẾ / Chỉ nhận phiếu có dấu tích" in block
+    pages = "tr.1 PHIẾU #{0:02} trang 1 / Mã HS-2{0:02} / tr.2 PHIẾU #{0:02} trang 2 / tr.3 PHIẾU #{0:02} trang 3"
+    rows = [f"phieu_{n:02}.pdf: {pages.format(n)}" for n in range(2, 21)]
+    assert "(20 file cùng mẫu dưới đây: phieu_01.pdf chép đủ" in block and set(rows) <= set(block.splitlines())
+    reader.texts[Page(FORM.format(3), 2)] = "Dòng dài " * 400 + "| ✗"
+    assert "| ✗ / tr.3 PHIẾU #03" in reader.render(6_000) and len(reader.render(6_000)) < 6_000
+    assert len(reader.render(2_000)) < 2_100 and COPY_PATH in reader.render(2_000)
+
+
+def test_the_first_prompt_says_one_page_is_enough():
+    raw = json.dumps({"documents": [], "scans": [["/app/files/a.pdf", 3], ["/app/files/b.pdf", 1]], "hidden": 0})
+    assert "mỗi lượt gọi 4 trang" in describe_documents(raw) and "chỉ cần mở 1 trang" in describe_documents(raw, True)
+    assert PinnedFacts(TASK + describe_documents(raw, True)).scan_pages == {"/app/files/a.pdf": 3, "/app/files/b.pdf": 1}
+
+
+def open_turn(call_id, *pages, crop=None, text=""):
+    refs = [f"{path}#page={page}" for path, page in pages]
+    calls = [
+        {"id": f"{call_id}{n}", "type": "function", "function": {"name": "inspect_image", "arguments": json.dumps({"path": path, "page": page, "crop_box": crop})}}
+        for n, (path, page) in enumerate(pages)
+    ]
+    shown = f"(orig=640x400, sent=640x400, fmt=image/png, crop={crop}, rot=0, enhance=none, est_tokens~250)"
+    results = [{"role": "tool", "tool_call_id": call["id"], "content": f"Loaded image {ref} {shown}"} for call, ref in zip(calls, refs)]
+    parts = []
+    for ref, (path, page) in zip(refs, pages):
+        parts.append({"type": "text", "text": f"[Image from inspect_image: {ref}]"})
+        parts.append({"type": "image_url", "image_url": {"url": url_of(99 if path == RULES else int(path[-6:-4]), page)}})
+    return [{"role": "assistant", "content": text, "tool_calls": calls}, *results, {"role": "user", "content": parts}]
+
+
+def shell_turn(call_id, command, output, text=""):
+    call = {"id": call_id, "type": "function", "function": {"name": "run_shell", "arguments": json.dumps({"command": command})}}
+    return [{"role": "assistant", "content": text, "tool_calls": [call]}, {"role": "tool", "tool_call_id": call_id, "content": f"[exit_code=0]\n{output}"}]
+
+
+def dump(messages):
+    return json.dumps(messages, ensure_ascii=False)
+
+
+async def play(compactor, turns, summarizer=None):
+    messages = [{"role": "system", "content": "Quy tắc"}, {"role": "user", "content": TASK}]
+    for turn in turns:
+        messages = await compactor.compact_with_llm(messages, summarizer=summarizer)
+        messages += turn
+    return await compactor.compact_with_llm(messages, summarizer=summarizer)
+
+
+async def test_a_picture_is_shown_once_and_its_text_stays():
+    office = Office()
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    out = await play(compactor, [open_turn("a", (RULES, 1), (FORM.format(1), 1))])
+    assert "[BẢN CHÉP ẢNH]" in out[1]["content"] and "HS-206" in out[1]["content"]
+    note = out[-1]["content"][-1]["text"]
+    assert dump(out).count("data:image") == 2 and "đã chép luôn 17 trang" in note and "chép dữ liệu thật" not in note
+    event = compactor.take_events()[0]
+    assert event[1]["event"] == "pages_copied" and event[1]["pages"] == 19 and f"=== {FORM.format(6)}#page=3 ===" in event[0]
+
+    out = await compactor.compact_with_llm(out + shell_turn("b", "ls", "x"))
+    assert "data:image" not in dump(out) and out[1]["content"].count("[BẢN CHÉP ẢNH]") == 1
+    assert out[5]["content"] == [{"type": "text", "text": "[ảnh đã gỡ, nội dung có bằng chữ ở tin nhắn đầu tiên]"}]
+
+    out = await compactor.compact_with_llm(out + open_turn("c", (FORM.format(1), 1)))
+    assert "đang mở lại trang đã có bản chép: phieu_01.pdf#1" in out[-1]["content"][-1]["text"]
+    assert len(office.asked) == 2 and dump(out).count("data:image") == 1
+
+
+async def test_pages_given_as_text_are_not_copied_again():
+    office = Office()
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    first, second = FORM.format(1), FORM.format(2)
+    given = f"\n\n--- {first} (3 trang) ---\nPhiếu 1\n--- {second} (3 trang; trang 2, 3 là ảnh, xem bằng inspect_image) ---\nPhiếu 2"
+    out = [{"role": "system", "content": "quy tắc"}, {"role": "user", "content": TASK + given}]
+    out = await compactor.compact_with_llm(out + open_turn("a", (first, 1), (first, 3)))
+    assert not office.asked and dump(out).count("data:image") == 2 and "đã có bằng chữ ở tin nhắn đầu tiên" in out[-1]["content"][-1]["text"]
+    out = await compactor.compact_with_llm(out + shell_turn("b", "ls", "x"))
+    assert "data:image" not in dump(out) and "nội dung có bằng chữ ở tin nhắn đầu tiên]" in dump(out[2:])
+    out = await compactor.compact_with_llm(out + open_turn("c", (second, 2)))
+    assert office.asked and "phieu_02.pdf: tr.1 PHIẾU #02" in out[1]["content"]
+
+
+async def test_files_that_were_downloaded_are_copied_without_opening_them():
+    office = Office()
+    office.downloads = {"/tmp/thu_01.pdf": {1: "THƯ MỜI HS-900"}, "/tmp/anh_02.png": {1: ""}}
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    get = "curl -s http://mail.local/dinh-kem?ten={0} -o /tmp/{0}"
+    out = await play(compactor, [shell_turn("a", f"{get.format('thu_01.pdf')} && {get.format('anh_02.png')}", "(no output)")])
+    assert "thu_01.pdf: THƯ MỜI HS-900" in out[1]["content"] and "anh_02.png: PHIẾU #02" in out[1]["content"]
+    assert out[-1]["content"].endswith("chép chữ trong thu_01.pdf, anh_02.png vào khối BẢN CHÉP ẢNH ở tin nhắn đầu tiên: đọc ở đó, không cần mở lại.]")
+    assert office.asked == [1] and compactor.take_events()[0][1]["opened_by_model"] == 0
+    before = dump(out)
+    assert dump(await compactor.compact_with_llm(out)) == before
+    office.downloads["/app/output/thu/thu_04.pdf"] = {1: "THƯ BỐN"}
+    sent = shell_turn("s", "curl -s -d 'tep=thu_04.pdf' http://mail.local/gui -b /tmp/c > /tmp/kq.html", "đã gửi")
+    assert _new_downloads(sent) == ["thu_04.pdf"]
+    assert _new_downloads(shell_turn("p", "curl -s -b /tmp/c http://mail.local/thu", "<img src='/anh_02.png'>")) == []
+    loop = "for f in a b; do curl -s http://mail.local/$f -o /tmp/$f; done; ls /tmp"
+    assert _new_downloads(shell_turn("l", loop, "a_1.pdf  b_2.PNG  c.txt")) == ["a_1.pdf", "b_2.PNG"]
+    saved = shell_turn("t", "curl -s http://mail.local/dinh-kem?ten=thu_04.pdf -o /app/output/thu/thu_04.pdf", "(no output)")
+    assert _new_downloads(saved) == ["/app/output/thu/thu_04.pdf"]
+    script = "python3 -c \"from webdoc import get; open('/app/output/ho_so/' + name, 'wb').write(get(url).body)\""
+    listed = "a_1.pdf 38 KB\n\n[Đang có trong /app/output: ket_qua.json (9 byte), cu.pdf (9 byte); ho_so/ (2 file): a_1.pdf, b_2.pdf]"
+    assert _new_downloads(shell_turn("w", script, listed)) == ["/app/output/ho_so/a_1.pdf"]
+    assert _new_downloads(shell_turn("u", "ls /app/output", listed) + shell_turn("w", script, listed)) == []
+    office.downloads["/app/output/ho_so/a_1.pdf"] = {1: "HỒ SƠ MỘT"}
+    assert "a_1.pdf: HỒ SƠ MỘT" in (await compactor.compact_with_llm(out + shell_turn("w", script, listed)))[1]["content"]
+    assert _new_downloads(shell_turn("w", script, "a_1.pdf 38 KB")) == _new_downloads(shell_turn("w", "ls /app/output/ho_so", listed)) == []
+    out = await compactor.compact_with_llm(out + saved)
+    assert "thu_04.pdf: THƯ BỐN" in out[1]["content"] and "đã chép chữ trong thu_04.pdf vào" in out[-1]["content"]
+    office.downloads["/tmp/thu_03.pdf"] = {1: "THƯ BA"}
+    failed = shell_turn("c", get.format("thu_03.pdf"), "x")
+    failed[1]["content"] = "[exit_code=22]\nthu_03.pdf"
+    for turn in (shell_turn("b", "ls /tmp", "thu_03.pdf"), failed, shell_turn("d", "curl -s http://mail.local/ | grep pdf", "thu_03.pdf")):
+        out = await compactor.compact_with_llm(out + turn)
+    assert "THƯ BA" not in dump(out) and dump(out).count("[đã chép ") == 2 and "đã chép chữ trong" not in dump(out)
+
+
+async def test_a_scan_that_pdftotext_cannot_read_is_copied_at_once():
+    office = Office()
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    loop = "for f in /app/files/*.pdf; do echo \"== $f\"; pdftotext $f - | head -50; done"
+    out = [{"role": "system", "content": "quy tắc"}, {"role": "user", "content": f"{TASK}{SCANS}"}]
+    out = await compactor.compact_with_llm(out + shell_turn("a", loop, "== /app/files/luat.pdf\nLuật có lớp chữ, đủ các điều khoản"))
+    out = await compactor.compact_with_llm(out + shell_turn("d", "pdftotext /app/files/luat.pdf /tmp/luat.txt", "(no output)"))
+    assert not office.asked and not office.opened
+    out = await compactor.compact_with_llm(out + shell_turn("b", loop, f"== {FORM.format(1)}\n== {FORM.format(2)}\n"))
+    assert sum(office.asked) == 19 and "chép chữ trong phieu_{01..06}.pdf, quy_che.pdf vào khối" in out[-1]["content"]
+    asked = len(office.opened)
+    out = await compactor.compact_with_llm(out + shell_turn("c", f"pdftotext {FORM.format(1)} -", "(no output)"))
+    assert len(office.opened) == asked and "chép chữ trong" not in out[-1]["content"]
+
+
+async def test_a_download_note_names_what_is_left_and_what_to_clean():
+    office = Office()
+    office.downloads = {"/tmp/thu_01.pdf": {1: "THƯ"}, "/app/output/thu_02.pdf": {1: "THƯ HAI"}}
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    out = [{"role": "system", "content": "quy tắc"}, {"role": "user", "content": f"{TASK}{SCANS}"}]
+    out = await compactor.compact_with_llm(out + shell_turn("a", "curl -s http://mail.local/1 -o /tmp/thu_01.pdf", "(no output)"))
+    assert "Chưa chép: /app/files/: phieu_{01..06}.pdf p1-3, quy_che.pdf p1; cần thì mở 1 trang" in out[-1]["content"]
+    out = await compactor.compact_with_llm(out + open_turn("b", (FORM.format(1), 1)))
+    assert out[3]["content"] == "[exit_code=0]\n(no output)\n[đã chép thu_01.pdf]"
+    out = await compactor.compact_with_llm(out + shell_turn("c", "curl -s http://mail.local/2 -o /app/output/thu_02.pdf", "(no output)"))
+    assert "Chưa chép" not in out[-1]["content"] and "GỢI Ý" not in out[-1]["content"]
+    out = await compactor.compact_with_llm(out + shell_turn("d", "echo '{}' > /app/output/answer.json", "(no output)"))
+    assert "nằm lẫn với kết quả: /app/output/: thu_02.pdf. Đề không yêu cầu nộp" in out[-1]["content"] and "chưa mở" not in out[-1]["content"]
+
+
+async def test_an_old_long_analysis_is_cut_only_when_the_pages_are_copied():
+    talk = {"role": "assistant", "content": "Phân tích: " + "từng phiếu " * 700 + "Kết luận: HS-201"}
+    for opened, kept in ((open_turn("a", (FORM.format(1), 1)), False), (shell_turn("a", "ls", "x"), True)):
+        office = Office()
+        compactor = FactCompactor()
+        compactor.read_pages_with(office.reader())
+        out = await play(compactor, [opened, [dict(talk)], shell_turn("b", "ls", "x"), shell_turn("c", "ls", "x")])
+        assert talk["content"] in [message.get("content") for message in out]
+        out = await compactor.compact_with_llm(out + shell_turn("d", "ls", "x"))
+        texts = [message["content"] for message in out if str(message.get("content")).startswith("Phân tích")]
+        assert len(texts) == 1 and texts[0].endswith("Kết luận: HS-201") and (texts[0] == talk["content"]) == kept and (len(texts[0]) < 1_600) != kept
+
+
+def sizes_of(message):
+    urls = [part["image_url"]["url"] for part in message["content"] if part["type"] == "image_url"]
+    return [Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2]))).size for url in urls]
+
+
+async def test_the_main_model_gets_pictures_without_blank_margins():
+    office = Office()
+    turn = open_turn("a", (RULES, 1), (FORM.format(1), 1))
+    turn[1]["content"] = turn[1]["content"].replace("orig=640x400", "orig=1280x800")
+    before = dump(turn)
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    out = await play(compactor, [turn])
+    assert dump(turn) == before and sizes_of(turn[-1]) == [(640, 400)] * 2 and sizes_of(out[-1]) == [(232, 132)] * 2
+    assert out[3]["content"].endswith("est_tokens~250) [đã cắt lề trắng, ảnh còn lại là vùng [168, 168, 632, 432] của trang]")
+    assert out[4]["content"].endswith("vùng [84, 84, 316, 216] của trang]")
+    again = await compactor.compact_with_llm(out)
+    assert sizes_of(again[-1]) == [(232, 132)] * 2 and dump(again).count("đã cắt lề trắng") == 2
+    assert "data:image" not in dump(await compactor.compact_with_llm(again + shell_turn("b", "ls", "x")))
+
+
+async def test_opening_copied_pages_again_and_again_gets_a_stronger_warning():
+    office = Office()
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    out = await play(compactor, [open_turn("a", (RULES, 1))])
+    notes = []
+    for n, page in enumerate([(FORM.format(1), 1), (FORM.format(2), 1), (FORM.format(3), 1), (FORM.format(3), 1)]):
+        out = await compactor.compact_with_llm(out + open_turn(f"b{n}", page))
+        notes.append(out[-1]["content"][-1]["text"])
+        out = await compactor.compact_with_llm(out + shell_turn(f"c{n}", "ls", "x"))
+    assert ["trong cùng một lượt tới" in note for note in notes] == [False, False, True, True]
+    assert "lượt thứ 3 mở lại" in notes[2] and "lượt thứ 4 mở lại" in notes[3] and dump(out).count("lượt thứ") == 0
+    out = await compactor.compact_with_llm(out + open_turn("d", (FORM.format(4), 1), crop=[0, 0, 9, 9]))
+    assert "lượt thứ" not in dump(out)
+
+
+async def test_only_whole_pages_are_cut_and_only_with_the_reader():
+    office = Office()
+    out = await play(FactCompactor(), [open_turn("a", (RULES, 1))])
+    assert sizes_of(out[-1]) == [(640, 400)] and "cắt lề" not in dump(out)
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    out = await play(compactor, [open_turn("a", (RULES, 1), crop=[0, 0, 9, 9])])
+    assert sizes_of(out[-1]) == [(640, 400)] and "cắt lề" not in dump(out)
+    both = open_turn("b", (RULES, 1), (RULES, 1))
+    both[2]["content"] = both[2]["content"].replace("crop=None", "crop=(0, 0, 9, 9)")
+    out = await compactor.compact_with_llm(out + both)
+    assert sizes_of(out[-1]) == [(640, 400)] * 2 and "cắt lề" not in dump(out)
+
+
+@pytest.mark.parametrize("kind", ["PNG", "JPEG"])
+def test_the_size_of_a_picture_is_read_from_its_header(kind):
+    buffer = io.BytesIO()
+    Image.effect_noise((800, 512), 60).convert("RGB").save(buffer, kind)
+    url = f"data:image/{kind.lower()};base64,{base64.b64encode(buffer.getvalue()).decode()}"
+    message = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}
+    assert estimate_messages_tokens([message]) == 401
+
+
+async def test_the_copied_text_outlives_a_summary():
+    asked = []
+
+    async def summarizer(text):
+        asked.append(text)
+        return "ĐÃ XONG: đã xem phiếu"
+
+    office = Office()
+    compactor = FactCompactor(summarize_threshold_tokens=5_000, min_threshold_tokens=5_000)
+    compactor.read_pages_with(office.reader())
+    turns = [open_turn("a", (FORM.format(1), 1)), *(shell_turn(f"s{n}", f"cat /app/so_{n}", "x", "suy luận " * 300) for n in range(9))]
+    out = await play(compactor, turns, summarizer)
+    text = out[1]["content"]
+    assert asked and "BẢN CHÉP ẢNH giữ riêng" in asked[0] and "PHIẾU #05" not in asked[0].partition("=== NEWER TURNS")[0]
+    assert text.index("[BẢN CHÉP ẢNH]") < text.index("[PINNED FACTS]") < text.index("[WORKING SCRATCHPAD]")
+    assert "\nphieu_05.pdf: tr.1 PHIẾU #05" in text and "Ghi chú của bạn" not in text and "chưa xem" not in text
+
+
+async def test_cropped_views_and_a_silent_reader_keep_the_old_reminder():
+    office = Office()
+    compactor = FactCompactor()
+    compactor.read_pages_with(office.reader())
+    out = await play(compactor, [open_turn("a", (FORM.format(1), 1), crop=[0, 0, 9, 9])])
+    assert not office.asked and "chép dữ liệu thật" in out[-1]["content"][-1]["text"]
+
+    office.broken = lambda number: True
+    out = await compactor.compact_with_llm(out + open_turn("b", (FORM.format(1), 1)))
+    assert office.asked and "BẢN CHÉP ẢNH" not in dump(out) and "chép dữ liệu thật" in out[-1]["content"][-1]["text"]
+
+    async def crash(*_):
+        raise ValueError
+
+    compactor = FactCompactor()
+    compactor.read_pages_with(SimpleNamespace(read=crash, texts={}, tokens=0))
+    out = await play(compactor, [open_turn("a", (FORM.format(1), 1))])
+    assert compactor.take_events()[0][1] == {"event": "page_reader_failed"} and dump(out).count("data:image") == 1
+
+
+def test_codes_nobody_ever_saw_are_not_called_real():
+    facts = PinnedFacts(TASK)
+    page = Page(FORM.format(1), 1)
+    for message in open_turn("a", page):
+        facts.observe(message)
+    facts.observe({"role": "assistant", "content": "Tôi thấy HS-202 và HS-915.", "tool_calls": []})
+    assert "HS-915" in facts.render()
+    facts.add_pages({page: "Phiếu HS-202"})
+    assert "HS-915" not in facts.render() and "HS-202" in facts.render()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_the_agent_reads_every_scan_after_the_first_one(tmp_path, enabled):
+    office = Office()
+
+    class Model:
+        registry = SimpleNamespace(flash="nhom/v-flash", swift="nhom/v-swift", pro="nhom/v-pro")
+        prompts = []
+
+        async def chat_completion(self, tier, messages, **options):
+            calls, text = [], ""
+            if tier == "flash":
+                text = await office.ask(messages[0]["content"], messages[1]["content"], options["max_tokens"])
+            else:
+                self.prompts.append(json.loads(json.dumps(messages)))
+                steps = [("inspect_image", {"path": FORM.format(1), "page": 1}), ("finish_task", {"summary": "xong"})]
+                name, arguments = steps[min(len(self.prompts), 2) - 1]
+                calls = [SimpleNamespace(id=f"c{len(self.prompts)}", function=SimpleNamespace(name=name, arguments=json.dumps(arguments)))]
+            message = SimpleNamespace(content=text, tool_calls=calls, reasoning_content=None)
+            usage = SimpleNamespace(prompt_tokens=100, completion_tokens=10, prompt_tokens_details=None)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=usage)
+
+    class Tools:
+        inspect_image = office.inspect_image
+
+        async def verify_outputs(self, env, summary, read_only_dirs=()):
+            return ToolResult(output="[finish_verify ok=True]\nVERIFY_OK")
+
+        async def inspect(self, env):
+            return BootstrapInfo("/app", "/app/files", False, False, False, "none", (), {}, "cwd=/app")
+
+    model, tools = Model(), Tools()
+    model.prompts = []
+    context = SimpleNamespace(n_input_tokens=0, n_output_tokens=0, n_cache_tokens=0, metadata={})
+    agent = VNPTAgent(logs_dir=tmp_path, llm_client=model, bootstrapper=tools, vision_tool=tools, verifier=tools, enable_scan_reader=enabled)
+    await agent.run("Đọc phiếu", office, context)
+    saved = json.loads((tmp_path / "trajectory.json").read_text(encoding="utf-8"))
+    copied = [step for step in saved["steps"] if step.get("extra", {}).get("event") == "pages_copied"]
+    assert len(copied) == enabled and ("PHIẾU #06 trang 3" in dump(model.prompts[1])) == enabled
+    assert context.n_input_tokens == 200 + 200 * enabled
+
+
+def test_pages_read_from_a_moved_file_are_not_called_unread():
+    facts = PinnedFacts(TASK)
+    facts.scan_pages = {"/app/files/a.pdf": 2, "/app/files/b.pdf": 1, "/app/files/c.png": 1, "/app/moi/a.pdf": 1}
+    facts.add_pages({Page("/tmp/ho_so/b.pdf", 1): "Phiếu 2", Page("/tmp/ho_so/c.png", 1): "Bảng"})
+    assert facts.unread() == "/app/files/: a.pdf p1-2, /app/moi/: a.pdf p1"
+    facts.viewed = {"/tmp/ho_so/a.pdf": {2}}
+    assert facts.unread() == "/app/files/: a.pdf p1, /app/moi/: a.pdf p1"
+    facts.viewed = {"/app/files/a.pdf": {1, 2}}
+    assert facts.unread() == "/app/moi/: a.pdf p1"

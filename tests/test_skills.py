@@ -202,6 +202,11 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     ns["get_html"] = lambda path: pages.get(path, "")
     rows = crawl_unique("/orders?page={page}", key_col=0, max_pages=10)
     assert rows == [["ORD-01", "100"], ["ORD-02", "200"], ["ORD-03", "300"]]
+    # Short/empty rows with key_col >= 2 must NEVER raise IndexError
+    ns["get_html"] = lambda path: (
+        '<table><tr><td>only_one</td></tr><tr><td>a</td><td>b</td><td>K3</td></tr></table>'
+    )
+    assert crawl_unique("/short", key_col=2, max_pages=2) == [["a", "b", "K3"]]
     assert "/assets/app.js" in res.output and "nextOffset" in res.output
 
 
@@ -246,6 +251,28 @@ def test_web_post_once_dedup_and_shown_total(tmp_path: pathlib.Path, monkeypatch
     assert shown_total("Found 57 results") == 57
     assert shown_total("<p>Total: 12 records</p>") == 12
     assert not shown_total("không có số liệu")  # None => caller must report KHONG_DU_DU_LIEU, never guess
+
+    # Origin guard in get_html: Cookie sent ONLY to same (scheme, netloc) as BASE
+    sent_headers: list[tuple[str, dict[str, str]]] = []
+
+    class _HtmlResp:
+        def read(self) -> bytes:
+            return b"ok"
+
+    def _capture_get(req, timeout=0):
+        sent_headers.append((req.full_url, dict(req.header_items())))
+        return _HtmlResp()
+
+    monkeypatch.setattr(ns["rq"], "urlopen", _capture_get)
+    get_html = ns["get_html"]
+    assert get_html("/orders?page=1") == "ok"
+    assert get_html("http://shop.local:8080/api/items") == "ok"
+    assert get_html("http://evil.local:8080/leak") == "ok"
+    assert get_html("http://shop.local:9090/other-port") == "ok"
+    assert sent_headers[0][1].get("Cookie") == "session=x"
+    assert sent_headers[1][1].get("Cookie") == "session=x"
+    assert "Cookie" not in sent_headers[2][1]
+    assert "Cookie" not in sent_headers[3][1]
 
 
 # 5. Excel OOXML multi-sheet + inlineStr + GUI + Policy runtime & content regression tests
@@ -333,6 +360,7 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     assert "gỡ khỏi bảng kết quả" in gui_text
     assert "xdotool type" in gui_text
     assert "clear_and_type" in gui_text and "triple_click" in gui_text
+    assert '"batch"' in gui_text and '"actions"' in gui_text
     assert "<12K" in gui_text and "Working Memory" in gui_text
 
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
@@ -380,8 +408,11 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
     assert callable(batch_extract_dir)
 
     src, out = tmp_path / "src", tmp_path / "out"
-    src.mkdir()
+    (src / "sub_a").mkdir(parents=True)
+    (src / "sub_b").mkdir(parents=True)
     (src / "note.txt").write_text("Quy chế kiểm kho 2026", encoding="utf-8")
+    (src / "sub_a" / "dup.txt").write_text("Bản thư mục A", encoding="utf-8")
+    (src / "sub_b" / "dup.txt").write_text("Bản thư mục B", encoding="utf-8")
     docx_path = src / "report.docx"
     with zipfile.ZipFile(docx_path, "w") as zf:
         zf.writestr(
@@ -391,14 +422,17 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
         )
 
     extracted = batch_extract_dir(str(src), str(out))
-    by_name = {pathlib.Path(r["path"]).name: r for r in extracted}
-    assert "note.txt" in by_name and "Quy chế kiểm kho 2026" in by_name["note.txt"]["preview"]
-    assert "report.docx" in by_name and "Hồ sơ dự thầu A" in by_name["report.docx"]["preview"]
-    assert by_name["note.txt"]["needs_vision"] is False
-    assert by_name["report.docx"]["needs_vision"] is False
-    # Full text is cached to disk so later steps can grep instead of re-reading sources
-    assert pathlib.Path(by_name["note.txt"]["txt"]).read_text(encoding="utf-8") == "Quy chế kiểm kho 2026"
-    assert "Hồ sơ dự thầu A" in pathlib.Path(by_name["report.docx"]["txt"]).read_text(encoding="utf-8")
+    by_rel = {pathlib.Path(r["path"]).relative_to(src).as_posix(): r for r in extracted}
+    assert "note.txt" in by_rel and "Quy chế kiểm kho 2026" in by_rel["note.txt"]["preview"]
+    assert "report.docx" in by_rel and "Hồ sơ dự thầu A" in by_rel["report.docx"]["preview"]
+    assert by_rel["note.txt"]["needs_vision"] is False
+    assert by_rel["report.docx"]["needs_vision"] is False
+    # Full text is cached to disk without basename collisions across subdirectories
+    assert pathlib.Path(by_rel["note.txt"]["txt"]).read_text(encoding="utf-8") == "Quy chế kiểm kho 2026"
+    assert "Hồ sơ dự thầu A" in pathlib.Path(by_rel["report.docx"]["txt"]).read_text(encoding="utf-8")
+    assert by_rel["sub_a/dup.txt"]["txt"] != by_rel["sub_b/dup.txt"]["txt"]
+    assert pathlib.Path(by_rel["sub_a/dup.txt"]["txt"]).read_text(encoding="utf-8") == "Bản thư mục A"
+    assert pathlib.Path(by_rel["sub_b/dup.txt"]["txt"]).read_text(encoding="utf-8") == "Bản thư mục B"
 
 
 def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
@@ -442,6 +476,7 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "kiểm tra định dạng" in BASE_SYSTEM_PROMPT
     assert "pdftoppm" in BASE_SYSTEM_PROMPT and "/tmp/solve.py" in BASE_SYSTEM_PROMPT
     assert "TUYỆT ĐỐI KHÔNG `rm` file trong `/tmp`" in BASE_SYSTEM_PROMPT
+    assert len(BASE_SYSTEM_PROMPT) < 4000, f"BASE_SYSTEM_PROMPT grew too large: {len(BASE_SYSTEM_PROMPT)}"
     assert "policy.pdf" in prompt
     for name in EXPECTED_SKILLS:
         assert name in prompt

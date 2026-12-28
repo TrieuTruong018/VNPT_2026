@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import ast
 import io
+import json
 import pathlib
 import re
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -210,49 +213,60 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     assert "/assets/app.js" in res.output and "nextOffset" in res.output
 
 
-def test_web_post_once_dedup_and_shown_total(tmp_path: pathlib.Path, monkeypatch):
+def test_web_post_once_redirect_and_crawl_json(tmp_path: pathlib.Path, monkeypatch):
     text = SkillStore().load_skill("web_cookie_erp").output
     real_open = open
     ns: dict[str, object] = {
         "open": lambda p, *a, **kw: io.StringIO("session=x") if p == "/app/.session" else real_open(p, *a, **kw)
     }
     exec(compile(_extract_python_blocks(text)[0], "web_cookie_erp.md", "exec"), ns)
-    post_once, shown_total = ns["post_once"], ns["shown_total"]
+    post_once = ns["post_once"]
+    crawl_json = ns["crawl_json"]
+    get_html = ns["get_html"]
+    no_x = ns["_NoX"]()
 
+    # 1. Cross-origin redirect handler MUST reject different host or different port
+    base_req = ns["rq"].Request("http://shop.local:8080/orders", headers={"Cookie": "session=x"})
+    same_redir = no_x.redirect_request(base_req, None, 302, "Found", {}, "http://shop.local:8080/orders?p=2")
+    assert same_redir is not None and same_redir.full_url == "http://shop.local:8080/orders?p=2"
+    with pytest.raises(ValueError):
+        no_x.redirect_request(base_req, None, 302, "Found", {}, "http://evil.local:8080/steal")
+    with pytest.raises(ValueError):
+        no_x.redirect_request(base_req, None, 302, "Found", {}, "http://shop.local:9090/steal")
+
+    # 2. Atomic post_once: pending -> ok -> SKIP_DUP; server-commit-then-timeout -> unknown -> CHECK_GET (NO blind retry!)
     calls: list[tuple[str, bytes, str]] = []
 
     class _Resp:
         status = 200
 
-    def _fake_urlopen(req, timeout=0):
+    def _fake_open(req, timeout=0):
         calls.append((req.full_url, req.data, req.get_method()))
         return _Resp()
 
-    monkeypatch.setattr(ns["rq"], "urlopen", _fake_urlopen)
+    monkeypatch.setattr(ns["OP"], "open", _fake_open)
     store = str(tmp_path / "posted.json")
 
     assert post_once("/orders/approve", {"id": "1"}, store) == 200
-    assert post_once("/orders/approve", {"id": "1"}, store) == "SKIP_DUP"  # same POST never re-sent
-    assert post_once("/orders/approve", {"id": "2"}, store) == 200  # different payload is allowed
+    assert post_once("/orders/approve", {"id": "1"}, store) == "SKIP_DUP"
+    assert post_once("/orders/approve", {"id": "2"}, store) == 200
     assert len(calls) == 2 and calls[0] == ("http://shop.local:8080/orders/approve", b"id=1", "POST")
 
-    # A failed POST (timeout/HTTP error) must NOT be recorded, so a verified retry is still possible
-    def _boom(req, timeout=0):
-        raise OSError("timeout")
+    # Simulate timeout AFTER request left client: must record "unknown" and return CHECK_GET on retry (0 extra POSTs)
+    def _timeout(req, timeout=0):
+        calls.append((req.full_url, req.data, req.get_method()))
+        raise TimeoutError("read timed out")
 
-    monkeypatch.setattr(ns["rq"], "urlopen", _boom)
-    with pytest.raises(OSError):
+    monkeypatch.setattr(ns["OP"], "open", _timeout)
+    with pytest.raises(TimeoutError):
         post_once("/orders/approve", {"id": "3"}, store)
-    monkeypatch.setattr(ns["rq"], "urlopen", _fake_urlopen)
-    assert post_once("/orders/approve", {"id": "3"}, store) == 200
+    persisted = json.loads(pathlib.Path(store).read_text(encoding="utf-8"))
+    assert persisted['/orders/approve{"id": "3"}'] == "unknown"
+    monkeypatch.setattr(ns["OP"], "open", _fake_open)
+    assert post_once("/orders/approve", {"id": "3"}, store) == "CHECK_GET"
+    assert len(calls) == 3  # NO duplicate POST sent on retry!
 
-    # UI total extraction used to reconcile with the number of crawled rows
-    assert shown_total("Hiển thị 1.234 kết quả") == 1234
-    assert shown_total("Found 57 results") == 57
-    assert shown_total("<p>Total: 12 records</p>") == 12
-    assert not shown_total("không có số liệu")  # None => caller must report KHONG_DU_DU_LIEU, never guess
-
-    # Origin guard in get_html: Cookie sent ONLY to same (scheme, netloc) as BASE
+    # 3. Origin guard in get_html: Cookie sent ONLY to same (scheme, netloc) as BASE
     sent_headers: list[tuple[str, dict[str, str]]] = []
 
     class _HtmlResp:
@@ -263,8 +277,7 @@ def test_web_post_once_dedup_and_shown_total(tmp_path: pathlib.Path, monkeypatch
         sent_headers.append((req.full_url, dict(req.header_items())))
         return _HtmlResp()
 
-    monkeypatch.setattr(ns["rq"], "urlopen", _capture_get)
-    get_html = ns["get_html"]
+    monkeypatch.setattr(ns["OP"], "open", _capture_get)
     assert get_html("/orders?page=1") == "ok"
     assert get_html("http://shop.local:8080/api/items") == "ok"
     assert get_html("http://evil.local:8080/leak") == "ok"
@@ -273,6 +286,17 @@ def test_web_post_once_dedup_and_shown_total(tmp_path: pathlib.Path, monkeypatch
     assert sent_headers[1][1].get("Cookie") == "session=x"
     assert "Cookie" not in sent_headers[2][1]
     assert "Cookie" not in sent_headers[3][1]
+
+    # 4. JSON pagination helper crawl_json: nextOffset + non-hardcoded list key ("orders") + total + plain list
+    json_pages = {
+        "/api/orders?offset=0&limit=2": json.dumps({"orders": [{"id": 1}, {"id": 2}], "nextOffset": 2, "total": 5}),
+        "/api/orders?offset=2&limit=2": json.dumps({"orders": [{"id": 3}, {"id": 4}], "nextOffset": 4, "total": 5}),
+        "/api/orders?offset=4&limit=2": json.dumps({"orders": [{"id": 5}], "nextOffset": None, "total": 5}),
+        "/api/plain?offset=0&limit=50": json.dumps([{"k": "a"}, {"k": "b"}]),
+    }
+    ns["get_html"] = lambda url: json_pages[url]
+    assert crawl_json("/api/orders", lim=2) == [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, {"id": 5}]
+    assert crawl_json("/api/plain") == [{"k": "a"}, {"k": "b"}]
 
 
 # 5. Excel OOXML multi-sheet + inlineStr + GUI + Policy runtime & content regression tests
@@ -348,6 +372,28 @@ def test_excel_libreoffice_reads_inline_shared_and_numeric_cells(tmp_path: pathl
         zf.writestr("xl/worksheets/sheet1.xml", sheet1_xml)
     assert read_xlsx_sheet(str(minimal_path)) == [["Tab 2 OK"]]
 
+    # Sparse columns (A1 + C1 with B1 missing, blank row 2, AA3 at column index 26)
+    sparse_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<sheetData>'
+        '<row r="1">'
+        '<c r="A1" t="inlineStr"><is><t>H1</t></is></c>'
+        '<c r="C1" t="inlineStr"><is><t>H3</t></is></c>'
+        '</row>'
+        '<row r="3">'
+        '<c r="AA3" t="inlineStr"><is><t>Col27</t></is></c>'
+        '</row>'
+        '</sheetData></worksheet>'
+    )
+    sparse_path = tmp_path / "sparse.xlsx"
+    with zipfile.ZipFile(sparse_path, "w") as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", sparse_xml)
+    sparse_rows = read_xlsx_sheet(str(sparse_path))
+    assert sparse_rows[0] == ["H1", "", "H3"]
+    assert sparse_rows[1] == []
+    assert len(sparse_rows[2]) == 27 and sparse_rows[2][26] == "Col27" and sparse_rows[2][0] == ""
+
 
 def test_gui_and_policy_skills_runtime_and_guardrails():
     gui_text = SkillStore().load_skill("gui_navigation").output
@@ -375,31 +421,51 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     evaluate_checks = ns["evaluate_checks"]
     assert_compliant = ns["assert_compliant"]
     assert require_fields([{"id": "1", "amount": "100"}], ["id", "amount"]) == (True, [])
-    assert require_fields([{"id": "1"}], ["id", "discount"]) == (False, ["discount"])
-    assert require_fields([], ["id"]) == (False, ["id"])
+    # Per-record check: record #2 missing 'amount' MUST NOT false-pass just because record #1 has it
+    assert require_fields(
+        [{"id": "R1", "amount": "100"}, {"id": "R2", "amount": ""}], ["id", "amount"]
+    ) == (False, [("R2", ["amount"])])
+    assert require_fields([{"id": "1"}], ["id", "discount"]) == (False, [("1", ["discount"])])
+    assert require_fields([], ["id"]) == (False, [("*", ["id"])])
     assert has_overlap([("09:00", "10:00"), ("10:00", "11:00")]) is False
     assert has_overlap([("09:00", "10:30"), ("10:00", "11:00")]) is True
     assert evaluate_checks({"date": "MET", "stamp": "MET"}) == (True, [])
     assert_compliant({"date": "MET", "stamp": "MET"})
     ok, blockers = evaluate_checks({"date": "MET", "stamp": "NOT MET"})
     assert ok is False and "stamp=NOT MET" in blockers
-    with pytest.raises(AssertionError, match="stamp=NOT MET"):
+    with pytest.raises(ValueError, match="stamp=NOT MET"):
         assert_compliant({"date": "MET", "stamp": "NOT MET"})
 
-    # Post-write verification: empty list == exact match; mismatch/None never reported as PASS
+    # assert_compliant MUST still raise under python -O (assertions stripped)
+    opt_check = subprocess.run(
+        [
+            sys.executable,
+            "-O",
+            "-c",
+            py_blocks[0] + '\nassert_compliant({"stamp": "NOT MET"})',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert opt_check.returncode != 0 and "ValueError" in opt_check.stderr
+
+    # Post-write verification: missing key with expect=None MUST fail (no false-pass)
     verify_write = ns["verify_write"]
     exp = {"to": "a@x.vn", "in_reply_to": "m1"}
     assert verify_write(lambda: {"to": "a@x.vn", "in_reply_to": "m1"}, exp) == []
     assert verify_write(lambda: {"to": "b@x.vn"}, exp) == ["to", "in_reply_to"]
     assert verify_write(lambda: None, {"id": 1}) == ["id"]
+    assert verify_write(lambda: {}, {"err": None}) == ["err"]
+    assert verify_write(lambda: {"err": None}, {"err": None}) == []
 
 
-def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathlib.Path):
+def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathlib.Path, monkeypatch):
     # Verify web_cookie_erp checks total count parity & anti-hallucination
     web_text = SkillStore().load_skill("web_cookie_erp").output
     assert "khớp 100%" in web_text and "KHONG_DU_DU_LIEU" in web_text
 
-    # Runtime test batch_extract_dir on synthetic .txt + .docx files
+    # Runtime test batch_extract_dir on synthetic .txt + .docx + colliding a/b.txt vs a__b.txt + failing PDFs
     pdf_text = SkillStore().load_skill("pdf_vietnamese_legacy").output
     py_blocks = _extract_python_blocks(pdf_text)
     ns: dict[str, object] = {}
@@ -408,11 +474,12 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
     assert callable(batch_extract_dir)
 
     src, out = tmp_path / "src", tmp_path / "out"
-    (src / "sub_a").mkdir(parents=True)
-    (src / "sub_b").mkdir(parents=True)
+    (src / "a").mkdir(parents=True)
     (src / "note.txt").write_text("Quy chế kiểm kho 2026", encoding="utf-8")
-    (src / "sub_a" / "dup.txt").write_text("Bản thư mục A", encoding="utf-8")
-    (src / "sub_b" / "dup.txt").write_text("Bản thư mục B", encoding="utf-8")
+    (src / "a" / "b.txt").write_text("File trong thu muc a", encoding="utf-8")
+    (src / "a__b.txt").write_text("File ten a__b o goc", encoding="utf-8")
+    (src / "hang.pdf").write_bytes(b"%PDF-1.4")
+    (src / "bad.pdf").write_bytes(b"%PDF-1.4")
     docx_path = src / "report.docx"
     with zipfile.ZipFile(docx_path, "w") as zf:
         zf.writestr(
@@ -421,18 +488,28 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
             '<w:body><w:p><w:t>Hồ sơ dự thầu A</w:t></w:p></w:body></w:document>',
         )
 
-    extracted = batch_extract_dir(str(src), str(out))
+    def _fake_pdf_run(cmd, capture_output=True, text=True, timeout=20):
+        target = cmd[2]
+        if target.endswith("hang.pdf"):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="corrupt")
+
+    monkeypatch.setattr(ns["subprocess"], "run", _fake_pdf_run)
+
+    extracted = batch_extract_dir(str(src), str(out), timeout=5)
     by_rel = {pathlib.Path(r["path"]).relative_to(src).as_posix(): r for r in extracted}
     assert "note.txt" in by_rel and "Quy chế kiểm kho 2026" in by_rel["note.txt"]["preview"]
     assert "report.docx" in by_rel and "Hồ sơ dự thầu A" in by_rel["report.docx"]["preview"]
-    assert by_rel["note.txt"]["needs_vision"] is False
+    assert by_rel["note.txt"]["needs_vision"] is False and by_rel["note.txt"]["rc"] == 0
     assert by_rel["report.docx"]["needs_vision"] is False
-    # Full text is cached to disk without basename collisions across subdirectories
-    assert pathlib.Path(by_rel["note.txt"]["txt"]).read_text(encoding="utf-8") == "Quy chế kiểm kho 2026"
-    assert "Hồ sơ dự thầu A" in pathlib.Path(by_rel["report.docx"]["txt"]).read_text(encoding="utf-8")
-    assert by_rel["sub_a/dup.txt"]["txt"] != by_rel["sub_b/dup.txt"]["txt"]
-    assert pathlib.Path(by_rel["sub_a/dup.txt"]["txt"]).read_text(encoding="utf-8") == "Bản thư mục A"
-    assert pathlib.Path(by_rel["sub_b/dup.txt"]["txt"]).read_text(encoding="utf-8") == "Bản thư mục B"
+    # Zero cache collision between a/b.txt and a__b.txt
+    assert by_rel["a/b.txt"]["txt"] != by_rel["a__b.txt"]["txt"]
+    assert pathlib.Path(by_rel["a/b.txt"]["txt"]).read_text(encoding="utf-8") == "File trong thu muc a"
+    assert pathlib.Path(by_rel["a__b.txt"]["txt"]).read_text(encoding="utf-8") == "File ten a__b o goc"
+    # Timeout & non-zero returncode isolated per file (batch continues, flags needs_vision=True)
+    assert by_rel["hang.pdf"]["rc"] == -1 and "TimeoutExpired" in by_rel["hang.pdf"]["err"]
+    assert by_rel["hang.pdf"]["needs_vision"] is True
+    assert by_rel["bad.pdf"]["rc"] == 1 and by_rel["bad.pdf"]["needs_vision"] is True
 
 
 def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():

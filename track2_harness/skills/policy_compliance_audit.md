@@ -2,23 +2,25 @@
 
 Áp dụng cho mọi nhiệm vụ đối chiếu quy chế trước khi tính toán hoặc mutate dữ liệu.
 
-## Quy trình 4 bước `Code-as-Auditor`
-1. **Đọc đủ nguồn luật → tách hàm lọc & ghi `/tmp/work_notes.json`:** Gom đọc quy chế PDF/TXT, email (`mail.local`), bảng tính vào **1 script Python**; chuyển quy ước lọc (trạng thái, mốc ngày, chiết khấu/hoàn hủy) thành hàm Python rõ ràng và đọc bằng chứng từ `/tmp/work_notes.json`.
-2. **Kiểm đủ trường, chống trùng lịch & chấm nhị phân `MET`/`NOT MET`:** Bằng chứng thiếu/mờ = `NOT MET` (không đổi `UNKNOWN` thành `PASS`); thiếu trường bắt buộc trả thẳng `KHONG_DU_DU_LIEU`, tuyệt đối không bịa:
+1. **Gom đọc nguồn luật → hàm lọc Python:** Đọc quy chế PDF/TXT, email (`mail.local`), bảng tính trong **1 script**; mã hóa quy ước lọc thành hàm Python.
+2. **Kiểm đủ trường từng bản ghi, chống trùng lịch & chấm `MET`/`NOT MET`:** Thiếu/mờ = `NOT MET` (không đổi `UNKNOWN` thành `PASS`); thiếu trường bắt buộc trả thẳng `KHONG_DU_DU_LIEU`:
 
 ```python
 from typing import Any, Literal
 
 Verdict = Literal["MET", "NOT MET"]
 
-def require_fields(records: list[dict[str, Any]], fields: list[str]) -> tuple[bool, list[str]]:
+def require_fields(records: list[dict[str, Any]], fields: list[str]) -> tuple[bool, list[tuple[Any, list[str]]]]:
     if not records:
-        return False, list(fields)
-    missing = [f for f in fields if not any(f in r and str(r[f]).strip() != "" for r in records)]
-    return (len(missing) == 0), missing
+        return False, [("*", list(fields))]
+    issues = []
+    for i, r in enumerate(records):
+        miss = [f for f in fields if f not in r or r[f] is None or str(r[f]).strip() == ""]
+        if miss:
+            issues.append((r.get("id", i), miss))
+    return (len(issues) == 0), issues
 
 def has_overlap(slots: list[tuple[str, str]]) -> bool:
-    """Kiểm trùng khoảng thời gian (start_iso, end_iso) — tránh xếp trùng lịch/phòng."""
     ordered = sorted(slots)
     return any(ordered[i][1] > ordered[i + 1][0] for i in range(len(ordered) - 1))
 
@@ -28,13 +30,15 @@ def evaluate_checks(checks: dict[str, Verdict]) -> tuple[bool, list[str]]:
 
 def assert_compliant(checks: dict[str, Verdict]) -> None:
     ok, blockers = evaluate_checks(checks)
-    assert ok, f"Blocked by NOT MET criteria: {', '.join(blockers)}"
+    if not ok:
+        raise ValueError(f"Blocked by NOT MET criteria: {', '.join(blockers)}")
 
 def verify_write(fetch, expect: dict[str, Any]) -> list[str]:
-    """Sau POST/gửi mail: đọc lại bằng fetch() rồi so từng trường; trả danh sách trường sai."""
-    got = fetch() or {}
-    return [k for k, v in expect.items() if str(got.get(k)) != str(v)]
+    got = fetch()
+    if not isinstance(got, dict):
+        return list(expect.keys())
+    return [k for k, v in expect.items() if k not in got or (got[k] is None) != (v is None) or str(got[k]) != str(v)]
 ```
 
-3. **Phân tách hành động & Idempotency:** Chỉ ghi/`POST` khi mọi tiêu chí `MET`, không trùng lịch và đủ trường; **cấm gửi trùng `POST`** (`g=0`) và luôn **xác nhận lại sau khi ghi** bằng `verify_write` (rỗng = đúng; sai thì sửa, không báo PASS).
-4. **Zero Side-Effects:** Kiểm đúng `recipient`/`in_reply_to` khi gửi mail (`expect={"to":..., "in_reply_to":...}`); gọi `finish_task` kiểm `/app/output/`.
+3. **Idempotency & Xác minh sau ghi:** Chỉ `POST`/ghi khi mọi tiêu chí `MET`, không trùng lịch và đủ trường; cấm trùng `POST` (`g=0`); kiểm lại bằng `verify_write` (rỗng = đúng).
+4. **Zero Side-Effects:** Kiểm đúng `recipient`/`in_reply_to` khi gửi mail; gọi `finish_task` kiểm `/app/output/`.

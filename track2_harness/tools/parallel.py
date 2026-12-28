@@ -36,6 +36,7 @@ PARALLEL_READ_ENV_VAR = "TRACK2_ENABLE_PARALLEL_READ_TOOLS"
 PARALLEL_MAX_CONCURRENCY_ENV_VAR = "TRACK2_PARALLEL_READ_MAX_CONCURRENCY"
 PARALLEL_MAX_IMAGES_ENV_VAR = "TRACK2_PARALLEL_MAX_IMAGES_PER_TURN"
 DEFAULT_MAX_CONCURRENCY = 4
+MAX_CONCURRENCY_CAP = 16
 DEFAULT_MAX_IMAGES_PER_TURN = 4
 
 _TEXT_ONLY_EXTENSIONS = frozenset(
@@ -178,6 +179,10 @@ _CURL_MUTATING_LONG_FLAGS = frozenset(
         "--config",
         "--trace",
         "--trace-ascii",
+        "--libcurl",
+        "--alt-svc",
+        "--hsts",
+        "--stderr",
     }
 )
 _CURL_MUTATING_SHORT_FLAGS = frozenset({"d", "F", "T", "o", "O", "D", "c", "K"})
@@ -234,16 +239,16 @@ def resolve_max_concurrency(
     *,
     default: int = DEFAULT_MAX_CONCURRENCY,
 ) -> int:
-    """Resolve max concurrent read-only calls from explicit arg or env var."""
+    """Resolve max concurrent read-only calls from explicit arg or env var (clamped 1..16)."""
     if explicit is not None:
-        return max(1, int(explicit))
+        return max(1, min(MAX_CONCURRENCY_CAP, int(explicit)))
     raw = os.environ.get(PARALLEL_MAX_CONCURRENCY_ENV_VAR)
     if raw is not None and raw.strip():
         try:
-            return max(1, int(raw.strip()))
+            return max(1, min(MAX_CONCURRENCY_CAP, int(raw.strip())))
         except ValueError:
             pass
-    return max(1, int(default))
+    return max(1, min(MAX_CONCURRENCY_CAP, int(default)))
 
 
 def resolve_max_images_per_turn(
@@ -426,7 +431,11 @@ def _tokenize_shell(command: str) -> list[tuple[str, bool]] | None:
                     continue
                 if dc == "`":
                     return None
-                if dc == "$" and i + 1 < n and command[i + 1] == "(":
+                if dc == "$" and i + 1 < n and (
+                    command[i + 1] in ("(", "{", "*", "@", "#", "?", "-", "!")
+                    or command[i + 1].isalnum()
+                    or command[i + 1] == "_"
+                ):
                     return None
                 buf.append(dc)
                 i += 1
@@ -444,7 +453,13 @@ def _tokenize_shell(command: str) -> list[tuple[str, bool]] | None:
 
         if ch == "`":
             return None
-        if ch in ("$", "<", ">") and i + 1 < n and command[i + 1] == "(":
+        if ch == "$" and i + 1 < n and (
+            command[i + 1] in ("(", "{", "*", "@", "#", "?", "-", "!")
+            or command[i + 1].isalnum()
+            or command[i + 1] == "_"
+        ):
+            return None
+        if ch in ("<", ">") and i + 1 < n and command[i + 1] == "(":
             return None
 
         two = command[i : i + 2]
@@ -936,7 +951,7 @@ async def execute_tool_calls_batch(
 
     groups = partition_tool_calls(normalized, enabled=enabled, classifier=classifier)
     results: list[ToolResult | None] = [None] * len(normalized)
-    sem = asyncio.Semaphore(max(1, int(max_concurrency)))
+    sem = asyncio.Semaphore(max(1, min(MAX_CONCURRENCY_CAP, int(max_concurrency))))
 
     # Pre-screen inspect_image calls when image guards are active
     prefilled: dict[int, ToolResult] = {}
@@ -969,8 +984,8 @@ async def execute_tool_calls_batch(
                 and seen_image_keys is not None
                 and img_key[2] is None  # no crop_box
                 and img_key[3] == 0  # no rotate_deg
-                and img_key[4] == "auto"
-                and (img_key[0], img_key[1], None, 0, "none") in turn_seen_keys
+                and img_key[4] in ("auto", "none")
+                and (img_key[0], img_key[1], None, 0, "none" if img_key[4] == "auto" else "auto") in turn_seen_keys
             )
             if img_key is not None and seen_image_keys is not None and (
                 img_key in turn_seen_keys or is_redundant_auto_enhance

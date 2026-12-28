@@ -21,6 +21,7 @@ from track2_harness.tools.parallel import (
     is_parallel_safe_tool_call,
     is_readonly_shell_command,
     partition_tool_calls,
+    resolve_max_concurrency,
     resolve_parallel_read_flag,
 )
 
@@ -936,7 +937,40 @@ def test_inspect_image_guards_text_dedup_zoom_and_burst_cap():
         ("unzip /app/files/doc.docx", False),
         ("unzip -o -q /app/files/doc.docx -d /tmp/out", False),
         ("unzip -l -d /tmp/out /app/files/doc.docx", False),
+        ("curl --libcurl /tmp/x.c http://shop.local", False),
+        ("curl --alt-svc /tmp/alt.txt http://shop.local", False),
+        ("curl --hsts /tmp/hsts.txt http://shop.local", False),
+        ("curl --stderr /tmp/err.txt http://shop.local", False),
+        ("curl $FLAGS http://shop.local", False),
+        ("cat ${TARGET_FILE}", False),
+        ('echo "$SECRET_VAR"', False),
+        ("grep '^end$' /app/files/a.txt", True),
     ],
 )
-def test_unzip_readonly_classification(cmd: str, expected: bool):
+def test_unzip_curl_and_var_expansion_readonly_classification(cmd: str, expected: bool):
     assert is_readonly_shell_command(cmd) is expected
+
+
+def test_max_concurrency_upper_clamp_and_symmetric_auto_dedup():
+    assert resolve_max_concurrency(999) == 16
+    assert resolve_max_concurrency(0) == 1
+
+    async def _run() -> None:
+        seen: set[tuple[Any, ...]] = set()
+        executed: list[tuple[str, str]] = []
+
+        async def _exec(item: ToolCallItem) -> ToolResult:
+            executed.append((str(item.arguments["path"]), str(item.arguments.get("enhance", "none"))))
+            return ToolResult(output="ok")
+
+        t1 = [ToolCallItem("a1", "inspect_image", {"path": "/app/scan.png", "enhance": "auto"}, 0)]
+        r1 = await execute_tool_calls_batch(t1, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        assert not r1.results[0].is_error and len(executed) == 1
+
+        # Re-viewing same full-page image with enhance="none" after enhance="auto" is symmetrically deduped
+        t2 = [ToolCallItem("a2", "inspect_image", {"path": "/app/scan.png"}, 0)]
+        r2 = await execute_tool_calls_batch(t2, _exec, enabled=True, seen_image_keys=seen, max_images_per_turn=4)
+        assert r2.results[0].metadata.get("dedup_inspect_image") is True
+        assert len(executed) == 1
+
+    asyncio.run(_run())

@@ -158,7 +158,8 @@ def test_web_cookie_erp_webdoc_crawl_json_and_anti_404(monkeypatch):
     assert "404" in res.output and "401/403" in res.output
     assert "/assets/app.js" in res.output and "nextOffset" in res.output
     assert "KHONG_DU_DU_LIEU" in res.output and "g=0" in res.output and "in_reply_to" in res.output
-    assert len(res.output) < 1800  # comfortably under 600 real tokens
+    assert "t.forms" in res.output and "/tmp/" in res.output and "inspect_image" in res.output
+    assert len(res.output) < 2200  # comfortably under 600 real tokens (~480-550 tok)
 
     # Mock webdoc module for runtime execution of crawl_json
     class _FakeResp:
@@ -393,6 +394,7 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "Tách riêng thao tác ghi/mutate" in BASE_SYSTEM_PROMPT
     assert "g=0" in BASE_SYSTEM_PROMPT and "re-POST" in BASE_SYSTEM_PROMPT
     assert "pdftoppm" in BASE_SYSTEM_PROMPT and "/tmp/solve.py" in BASE_SYSTEM_PROMPT
+    assert "libreoffice --headless" in BASE_SYSTEM_PROMPT and ".docx" in BASE_SYSTEM_PROMPT
     assert "TUYỆT ĐỐI KHÔNG `rm` file trong `/tmp`" in BASE_SYSTEM_PROMPT
     assert "load_skill('gui_navigation')" in BASE_SYSTEM_PROMPT
     assert "không nạp chỉ vì môi trường có sẵn GUI" in BASE_SYSTEM_PROMPT

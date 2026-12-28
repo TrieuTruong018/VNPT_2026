@@ -15,7 +15,9 @@ Repository xây dựng **Adaptive Agent Harness** điều khiển 3 mô hình VN
   - `d5` (16 task): Workflow đa kênh (email `mail.local` + đính kèm + PDF quy chế + kiểm tra con dấu đỏ/chữ ký + 4 task HTTP Desktop GUI).
   - `d6` (17 task): Tuân thủ quy chế (hoàn tiền, mã giảm giá, công tác phí, nghỉ phép, công nợ + 4 task HTTP Desktop GUI).
 - **2 giao thức GUI (23/100 task):** 11 task HTTP Desktop API (`http://gui.local:8000`, `1280×720`) và 12 task Xvfb X11 (`DISPLAY=:99`, `1280×800`).
-- **Quota & Đóng gói:** **150M token** dùng chung cho 3 model; gói nộp `batch_<id>.zip` tối đa **200 MB** (không được dump base64 ảnh gốc vào `trajectory.json`); tối đa **5 lần nộp/ngày**.
+- **Quota & Đóng gói (theo API v1.2 ngày 24/12/2026 & thể lệ Vòng 2):**
+  - **Vòng 1 (Public):** **200.000 token/phút & 20 yêu cầu/phút** dùng chung 3 model (tỉ lệ **6:5:4**: `v-flash` 80K/phút · 60M/ngày, `v-swift` 66.7K/phút · 50M/ngày, `v-pro` 53.3K/phút · 40M/ngày = **150M/ngày**); `batch_<id>.zip` tối đa **200 MB**, tối đa **5 lần nộp/ngày**.
+  - **Vòng 2 (Private Test — duy nhất 31/12/2026, `00:00–23:59`, tối đa 3 lần, tính lần cuối):** nộp `code.zip` (**≤ 1 GB**, có `submission.json` & `bao_cao_ky_thuat.pdf` ≤ 5 trang) + `image.tar.gz` (**≤ 2 GB**, `linux/amd64`, Python 3.12, `harbor==0.27.0`, `--read-only`, `uid 65534`, 2 vCPU / 4 GB RAM, không mạng) qua **Google Drive + `sha256`**. `VNPTAI_MODELS` thứ tự **`v-flash,v-swift,v-pro`** (`model_id = v-flash`); hạn mức riêng từng task **30 RPM / 300K TPM / 5 concurrent**; **BTC không retry 429/5xx/mất kết nối**.
 
 ---
 
@@ -68,5 +70,41 @@ Tất cả unit test dùng **`MockEnvironment`** trong [tests/conftest.py](tests
 - **Hướng dẫn chạy Docker / `track2` / đóng gói bài nộp:** [docs/runbook_track2.md](docs/runbook_track2.md)
 - **Hợp đồng giao diện dùng chung (đọc trước khi code):** [track2_harness/protocols.py](track2_harness/protocols.py)
 - **Quy tắc Reuse-First & an toàn:** [AGENTS.md](AGENTS.md)
-- **Tài liệu API BTC 2026:** [VNPT-AI-Hackathon-2026_LLM-API-Integration_v1.0.pdf](VNPT-AI-Hackathon-2026_LLM-API-Integration_v1.0.pdf)
+- **Tài liệu API BTC 2026 (v1.2, 24/12/2026):** [VNPT-AI-Hackathon-2026_LLM-API-Integration_v1.2.pdf](VNPT-AI-Hackathon-2026_LLM-API-Integration_v1.2.pdf)
+- **Thể lệ & Hướng dẫn nộp bài Vòng 2 (Private Test):** [Tài_liệu_mô_tả_phương_thức_nộp_bài_Track_2_The_Builder_Vòng_2.pdf](Tài_liệu_mô_tả_phương_thức_nộp_bài_Track_2_The_Builder_Vòng_2.pdf)
 - **Trello Board:** https://trello.com/b/lvqWmHCa/vnpt-2026-track-02-the-builder
+
+---
+
+## 6. Đóng gói & Tự kiểm Docker Vòng 2
+
+Chi tiết đầy đủ và các trường hợp loại bài xem tại [docs/runbook_track2.md](docs/runbook_track2.md) §6. Các lệnh dưới đây dựng image chuẩn `linux/amd64` (Python 3.12, `harbor==0.27.0`, `WORKDIR /harness`, `TRACK2_ROUND2_SURVIVE_ERRORS=1`, kèm sẵn `track2_harness/skills/*.md` và wheel offline `openpyxl`/`et_xmlfile`), tự kiểm đúng ràng buộc sandbox Vòng 2 và xuất gói nộp:
+
+```bash
+# 1. Dựng image (nếu gặp lỗi token Docker Hub, chạy `docker logout` rồi thử lại)
+docker build --platform linux/amd64 -t harness:v1 .
+
+# 2. Tự kiểm offline, read-only, uid 65534, 2 vCPU, 4 GB RAM
+docker run --rm --network none --read-only --user 65534:65534 \
+  --tmpfs /tmp:size=1g --tmpfs /work:size=1g -e HOME=/work \
+  --cap-drop ALL --security-opt no-new-privileges --memory 4g --cpus 2 \
+  -e LITELLM_LOCAL_MODEL_COST_MAP=True --entrypoint python harness:v1 -c "
+import importlib, importlib.metadata, platform
+from harbor.agents.base import BaseAgent
+m, c = 'track2_harness.agent:VNPTAgent'.split(':')
+cls = getattr(importlib.import_module(m), c)
+assert issubclass(cls, BaseAgent), 'VNPTAgent must subclass BaseAgent'
+print('OK', platform.python_version(), 'harbor', importlib.metadata.version('harbor'))
+"
+docker image inspect -f '{{.Architecture}} {{.Config.WorkingDir}} {{.Size}}' harness:v1
+# Kỳ vọng: OK 3.12.x harbor 0.27.0  và  amd64 /harness <bytes>
+
+# 3. Xuất image.tar.gz (≤ 2 GB), code.zip (≤ 1 GB, gồm submission.json, track2_harness/,
+#    Dockerfile, requirements.txt, README.md, bao_cao_ky_thuat.pdf) và tính sha256
+docker save harness:v1 | gzip > image.tar.gz
+zip -r code.zip submission.json track2_harness Dockerfile requirements.txt README.md bao_cao_ky_thuat.pdf \
+  -x '*/__pycache__/*' '*.pyc'
+sha256sum image.tar.gz code.zip
+```
+
+> Lưu ý: Không commit `image.tar.gz`, `code.zip`, `.env*`, `api-keys.json`, hay `data/kit/` vào repository. Kiểm định tự động trước khi tải lên Google Drive bằng `scripts/pre_pack_audit.py --round2` (xem [docs/runbook_track2.md](docs/runbook_track2.md) §6C).

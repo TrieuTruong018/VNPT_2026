@@ -896,11 +896,15 @@ def test_inspect_image_guards_text_dedup_zoom_and_burst_cap():
         assert out1.stats.deferred_image_calls == 1
         assert len(executed) == 4
 
-        # Turn 2: re-viewing exact same a.png is deduped, BUT zooming a.png with crop_box OR retrying transient_err.png IS allowed
+        # Turn 2: re-viewing exact same a.png OR redundant full-page enhance='auto' is deduped,
+        # BUT zooming a.png with crop_box, enhance='red_stamp', brand-new image with enhance='auto', OR retrying transient_err.png IS allowed
         turn2 = [
             ToolCallItem("t7", "inspect_image", {"path": "/app/a.png", "page": 1}, 0),  # cross-turn dup
-            ToolCallItem("t8", "inspect_image", {"path": "/app/a.png", "page": 1, "crop_box": [10, 10, 200, 200], "enhance": "red_stamp"}, 1),
-            ToolCallItem("t9", "inspect_image", {"path": "/app/transient_err.png", "page": 1}, 2),
+            ToolCallItem("t7b", "inspect_image", {"path": "/app/a.png", "page": 1, "enhance": "auto"}, 1),  # redundant auto-enhance bypass
+            ToolCallItem("t8", "inspect_image", {"path": "/app/a.png", "page": 1, "crop_box": [10, 10, 200, 200], "enhance": "red_stamp"}, 2),
+            ToolCallItem("t8b", "inspect_image", {"path": "/app/b.pdf", "page": 1, "enhance": "red_stamp"}, 3),
+            ToolCallItem("t8c", "inspect_image", {"path": "/app/new_auto.png", "page": 1, "enhance": "auto"}, 4),
+            ToolCallItem("t9", "inspect_image", {"path": "/app/transient_err.png", "page": 1}, 5),
         ]
         out2 = await execute_tool_calls_batch(
             turn2,
@@ -911,9 +915,28 @@ def test_inspect_image_guards_text_dedup_zoom_and_burst_cap():
             max_images_per_turn=4,
         )
         assert out2.results[0].metadata.get("dedup_inspect_image") is True
-        assert out2.results[1].output == "ok:/app/a.png:p1"
-        assert out2.results[2].is_error is True  # retried because Turn 1 failed
-        assert out2.stats.dedup_image_calls == 1
-        assert len(executed) == 6
+        assert out2.results[1].metadata.get("dedup_inspect_image") is True
+        assert "enhance='auto'" in out2.results[1].output
+        assert out2.results[2].output == "ok:/app/a.png:p1"
+        assert out2.results[3].output == "ok:/app/b.pdf:p1"
+        assert out2.results[4].output == "ok:/app/new_auto.png:p1"
+        assert out2.results[5].is_error is True  # retried because Turn 1 failed
+        assert out2.stats.dedup_image_calls == 2
+        assert len(executed) == 8
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "cmd,expected",
+    [
+        ("unzip -l /app/files/doc.docx", True),
+        ("unzip -p /app/files/doc.docx word/document.xml", True),
+        ("unzip -Z1 /app/files/doc.docx", True),
+        ("unzip /app/files/doc.docx", False),
+        ("unzip -o -q /app/files/doc.docx -d /tmp/out", False),
+        ("unzip -l -d /tmp/out /app/files/doc.docx", False),
+    ],
+)
+def test_unzip_readonly_classification(cmd: str, expected: bool):
+    assert is_readonly_shell_command(cmd) is expected

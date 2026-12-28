@@ -36,8 +36,11 @@ ERROR_CATEGORY_LABELS = {
 }
 _DOMAIN_RE = re.compile(r"^(d[1-6])(?:\b|[._-])")
 _GUI_TOKEN_RE = re.compile(r"(?:^|[._\-\s/])(gui|x11|xvfb|desktop|viewer)(?:$|[._\-\s/])")
-_HTTP_ERROR_STATUS_RE = re.compile(
+_API_HTTP_CODE_RE = re.compile(
     r"(?:http[/\s]*|status[=:\s]+|code[=:\s]+|error[=:\s]+)(?:429|50[234])\b"
+)
+_FORMAT_TERM_RE = re.compile(
+    r"\b(?:format|json|csv|xlsx|schema|parse|encoding|unicode|utf-8|column|header|atif)\b"
 )
 _EPS = 1e-6
 
@@ -88,8 +91,9 @@ def categorize_error(trial: dict[str, Any] | None) -> str:
 
     exc_type = str(trial.get("exception_type") or trial.get("error") or "")
     exc_msg = str(trial.get("exception_message") or "")
-    verifier_text = " ".join(str(x) for x in (trial.get("verifier_summary") or []))
-    combined = f"{exc_type} {exc_msg} {verifier_text}".lower()
+    exc_text = f"{exc_type} {exc_msg}".lower().strip()
+    verifier_text = " ".join(str(x) for x in (trial.get("verifier_summary") or [])).lower()
+    combined = f"{exc_text} {verifier_text}".strip()
 
     if _is_passed(trial) and not exc_type:
         return "none"
@@ -114,20 +118,22 @@ def categorize_error(trial: dict[str, Any] | None) -> str:
     ):
         return "infra_docker"
 
-    exc_combined = f"{exc_type} {exc_msg}".lower()
-    if _HTTP_ERROR_STATUS_RE.search(exc_combined) or any(
-        tok in exc_combined
-        for tok in (
-            "ratelimit",
-            "rate limit",
-            "serviceunavailable",
-            "internalservererror",
-            "apiconnection",
-            "apitimeout",
-            "openai",
-            "api error",
-            "http 5",
+    if (
+        any(
+            tok in exc_text
+            for tok in (
+                "ratelimit",
+                "rate limit",
+                "serviceunavailable",
+                "internalservererror",
+                "apiconnection",
+                "apitimeout",
+                "openai",
+                "api error",
+                "http 5",
+            )
         )
+        or bool(_API_HTTP_CODE_RE.search(exc_text))
     ):
         return "api_error"
 
@@ -148,26 +154,14 @@ def categorize_error(trial: dict[str, Any] | None) -> str:
     ):
         return "gui_loop_or_unchanged"
 
-    if any(
+    if _FORMAT_TERM_RE.search(combined) or any(
         tok in combined
         for tok in (
-            "format",
-            "json",
-            "csv",
-            "xlsx",
-            "schema",
-            "parse",
-            "encoding",
-            "unicode",
-            "utf-8",
-            "column",
-            "header",
             "missing file",
             "no such file",
             "not found",
             "thiếu",
             "sai định dạng",
-            "atif",
         )
     ):
         return "format_error"
@@ -215,13 +209,18 @@ def _token_savings_pct(base_tok: int, cand_tok: int) -> float | None:
     return ((base_tok - cand_tok) / base_tok) * 100.0
 
 
-def _is_passed(trial: dict[str, Any]) -> bool:
+def _numeric_reward(trial: dict[str, Any] | None) -> float | None:
+    if not trial:
+        return None
     reward = trial.get("reward")
-    return isinstance(reward, (int, float)) and float(reward) >= 0.999
+    if isinstance(reward, (int, float)) and not isinstance(reward, bool):
+        return float(reward)
+    return None
 
 
-def _is_numeric_reward(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+def _is_passed(trial: dict[str, Any]) -> bool:
+    reward = _numeric_reward(trial)
+    return reward is not None and reward >= 0.999
 
 
 def classify_task_delta(
@@ -231,31 +230,28 @@ def classify_task_delta(
     """Classify per-task change between baseline and candidate runs.
 
     Returns one of: ``REG+``, ``REG-``, ``SAME``, ``UNGRADED``, ``NEW``, ``MISSING``.
+    Unavailable (``None``) rewards are kept distinct from a measured ``0.0`` score.
     """
     if base_trial is None:
         return "NEW"
     if cand_trial is None:
         return "MISSING"
 
-    br = base_trial.get("reward")
-    cr = cand_trial.get("reward")
-    br_ok = _is_numeric_reward(br)
-    cr_ok = _is_numeric_reward(cr)
+    br = _numeric_reward(base_trial)
+    cr = _numeric_reward(cand_trial)
 
-    if not br_ok and not cr_ok:
-        return "UNGRADED"
-    if not br_ok and cr_ok:
-        return "REG+" if float(cr) > _EPS else "UNGRADED"
-    if br_ok and not cr_ok:
-        return "REG-" if float(br) > _EPS else "UNGRADED"
+    if br is not None and cr is not None:
+        if cr - br > _EPS:
+            return "REG+"
+        if br - cr > _EPS:
+            return "REG-"
+        return "SAME"
 
-    br_num = float(br)
-    cr_num = float(cr)
-    if cr_num - br_num > _EPS:
-        return "REG+"
-    if br_num - cr_num > _EPS:
-        return "REG-"
-    return "SAME"
+    if br is None and cr is not None:
+        return "REG+" if cr > _EPS else "UNGRADED"
+    if br is not None and cr is None:
+        return "REG-" if br > _EPS else "UNGRADED"
+    return "UNGRADED"
 
 
 def _trial_error_label(trial: dict[str, Any] | None) -> str:
@@ -276,10 +272,20 @@ def _summarize_subset(trials: list[dict[str, Any]]) -> dict[str, Any]:
     rewards = [float(t["reward"]) for t in trials if isinstance(t.get("reward"), (int, float))]
     mean_reward = (sum(rewards) / len(rewards)) if rewards else 0.0
     total_tokens = sum(int(t.get("total_tokens") or 0) for t in trials)
+    prompt_tokens = sum(int(t.get("prompt_tokens") or 0) for t in trials)
     durs = [float(t["agent_duration_sec"]) for t in trials if isinstance(t.get("agent_duration_sec"), (int, float))]
     avg_dur = (sum(durs) / len(durs)) if durs else 0.0
     p95_dur = _percentile(durs, 95.0)
     total_dur = sum(durs)
+    steps_vals = [float(t["n_steps"]) for t in trials if isinstance(t.get("n_steps"), (int, float)) and t["n_steps"] > 0]
+    total_steps = sum(steps_vals)
+    avg_steps = (sum(steps_vals) / len(steps_vals)) if steps_vals else 0.0
+    p95_steps = _percentile(steps_vals, 95.0)
+    sec_per_step = (total_dur / total_steps) if total_steps > 0 else 0.0
+    prompt_per_step = (prompt_tokens / total_steps) if total_steps > 0 else 0.0
+    near_timeout_530 = sum(
+        1 for t in trials if isinstance(t.get("agent_duration_sec"), (int, float)) and float(t["agent_duration_sec"]) >= 530.0
+    )
     errors = sum(1 for t in trials if categorize_error(t) != "none")
     return {
         "n": n,
@@ -287,9 +293,15 @@ def _summarize_subset(trials: list[dict[str, Any]]) -> dict[str, Any]:
         "pass_rate_pct": (passed / n * 100.0) if n else 0.0,
         "mean_reward": mean_reward,
         "total_tokens": total_tokens,
+        "prompt_tokens": prompt_tokens,
         "avg_dur": avg_dur,
         "p95_dur": p95_dur,
         "total_dur": total_dur,
+        "avg_steps": avg_steps,
+        "p95_steps": p95_steps,
+        "sec_per_step": sec_per_step,
+        "prompt_per_step": prompt_per_step,
+        "near_timeout_530": near_timeout_530,
         "errors": errors,
     }
 
@@ -344,6 +356,16 @@ def compare_summaries(
 
     base_err_count = base_sub_all["errors"]
     cand_err_count = cand_sub_all["errors"]
+    base_to530 = base_sub_all["near_timeout_530"]
+    cand_to530 = cand_sub_all["near_timeout_530"]
+    base_avg_steps = base_sub_all["avg_steps"]
+    cand_avg_steps = cand_sub_all["avg_steps"]
+    base_p95_steps = base_sub_all["p95_steps"]
+    cand_p95_steps = cand_sub_all["p95_steps"]
+    base_sps = base_sub_all["sec_per_step"]
+    cand_sps = cand_sub_all["sec_per_step"]
+    base_pps = base_sub_all["prompt_per_step"]
+    cand_pps = cand_sub_all["prompt_per_step"]
 
     task_statuses = {task: classify_task_delta(base_map.get(task), cand_map.get(task)) for task in all_tasks}
     reg_plus_tasks = [t for t in all_tasks if task_statuses[t] == "REG+"]
@@ -374,6 +396,20 @@ def compare_summaries(
             f"| P95 agent (s) | {base_p95:.1f} | {cand_p95:.1f} "
             f"| {p95_delta:+.1f} ({_fmt_pct(p95_pct)}) |"
         ),
+        (
+            f"| Avg / P95 steps | {base_avg_steps:.1f} / {base_p95_steps:.1f} "
+            f"| {cand_avg_steps:.1f} / {cand_p95_steps:.1f} "
+            f"| {cand_avg_steps - base_avg_steps:+.1f} ({_fmt_pct(_pct_change(base_avg_steps, cand_avg_steps))}) |"
+        ),
+        (
+            f"| Sec / step | {base_sps:.1f}s | {cand_sps:.1f}s "
+            f"| {cand_sps - base_sps:+.1f}s ({_fmt_pct(_pct_change(base_sps, cand_sps))}) |"
+        ),
+        (
+            f"| Prompt tok / step | {base_pps:,.0f} | {cand_pps:,.0f} "
+            f"| {cand_pps - base_pps:+,.0f} ({_fmt_pct(_pct_change(base_pps, cand_pps))}) |"
+        ),
+        f"| Near/Soft timeout (>=530s) | {base_to530} | {cand_to530} | {cand_to530 - base_to530:+d} |",
         f"| Failed / errored trials | {base_err_count} | {cand_err_count} | {cand_err_count - base_err_count:+d} |",
         "",
         "## Tổng hợp cải thiện / tụt điểm (`REG+` / `REG-`)",
@@ -418,7 +454,8 @@ def compare_summaries(
         )
 
     gui_tasks = [t for t in all_tasks if is_gui_trial(base_map.get(t)) or is_gui_trial(cand_map.get(t))]
-    non_gui_tasks = [t for t in all_tasks if t not in set(gui_tasks)]
+    gui_task_set = set(gui_tasks)
+    non_gui_tasks = [t for t in all_tasks if t not in gui_task_set]
     if gui_tasks:
         lines += [
             "",

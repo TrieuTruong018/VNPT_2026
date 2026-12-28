@@ -8,9 +8,9 @@ Track 2 năm **2026** là **Enterprise Agentic Benchmark** chạy trên framewor
 | :--- | :--- |
 | **Quy mô** | **100 task public** (`d1`–`d6`, không có bộ chấm) + **6 task ví dụ** (có `tests/` và `oracle`) |
 | **Giới hạn thời gian** | `600s` (10 phút) mỗi task |
-| **Ngân sách model** | **150 triệu token** dùng chung cả 3 model: `v-flash` (128K), `v-swift` (64K), `v-pro` (64K) — cả 3 đều đọc ảnh & gọi tool |
+| **Ngân sách & Rate Limit (API v1.2 + Vòng 2)** | **Vòng 1:** **200K TPM / 20 RPM** chung 3 model (tỉ lệ **6:5:4**: `v-flash` 128K · 80K/phút · 60M/ngày, `v-swift` 64K · 66.7K/phút · 50M/ngày, `v-pro` 64K · 53.3K/phút · 40M/ngày = **150M/ngày**). **Vòng 2 (riêng mỗi task):** **30 RPM / 300K TPM / 5 concurrent**; `VNPTAI_MODELS` thứ tự `v-flash,v-swift,v-pro`; BTC không retry 429/5xx |
 | **Cách chấm** | Trạng thái cuối cùng trong container (`/app/output/*`, `db_diff.jsonl`, `gui_diff.jsonl`, `action_log.jsonl`) + bắt buộc `agent/trajectory.json` chuẩn **ATIF v1.8** |
-| **Đóng gói nộp bài** | `track2 submit pack <batch_id>` → `batch_<id>.zip` tối đa **200 MB**, tối đa **5 lần nộp/ngày**, cấm chứa API key |
+| **Đóng gói nộp bài** | **Vòng 1:** `track2 submit pack <batch_id>` → `batch_<id>.zip` (**≤ 200 MB**, **5 lần/ngày**). **Vòng 2 (31/12/2026 `00:00–23:59`, ≤ 3 lần, tính lần cuối):** `code.zip` (**≤ 1 GB**, kèm `submission.json` & `bao_cao_ky_thuat.pdf` ≤ 5 trang) + `image.tar.gz` (**≤ 2 GB**, `linux/amd64`, Python 3.12, `harbor==0.27.0`, `uid 65534`, `--read-only`, không mạng) qua Google Drive + `sha256` |
 
 ### Phân bố 100 task public
 

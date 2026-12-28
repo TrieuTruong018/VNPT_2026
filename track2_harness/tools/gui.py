@@ -46,36 +46,57 @@ from track2_harness.protocols import (
 )
 from track2_harness.tools.vision import _normalize_crop_box, encode_image_file
 
-GUI_ACTION_SPEC = ToolSpec(
-    name="gui_action",
-    description=(
-        "Tương tác màn hình desktop GUI (tự động hỗ trợ cả HTTP Desktop 1280x720 lẫn X11 DISPLAY=:99 1280x800). "
-        "QUY TẮC BẮT BUỘC: truyền tọa độ chuẩn hóa `x_norm`, `y_norm` trong khoảng **0..1000** (KHÔNG dùng pixel thô). "
-        "TUYỆT ĐỐI KHÔNG thoát ra `run_shell` để chạy `xdotool`, `import`, `scrot`, hay `curl http://gui.local:8000` — "
-        "mọi thao tác màn hình BẮT BUỘC đi qua `gui_action`. "
-        "Mẹo tăng tốc: để ghi đè ô nhập liệu trong 1 lượt duy nhất (an toàn cho cả Tkinter lẫn Chromium), "
-        "dùng `action='clear_and_type'` với `(x_norm, y_norm, text)` (hoặc `triple_click` để bôi đen dòng). "
-        "Lưu ý: `scroll` trên HTTP chỉ hỗ trợ `up`/`down` và tự clamp `amount` trong khoảng `1..10`."
-    ),
-    parameters={
+_MUTATING_ACTIONS = frozenset(
+    {"click", "double_click", "triple_click", "clear_and_type", "drag", "type_text", "key", "scroll", "wait"}
+)
+_POINTER_ACTIONS = frozenset({"click", "double_click", "triple_click", "clear_and_type", "drag", "scroll"})
+_THUMB_SIZE = (160, 100)
+_DEFAULT_MAX_BATCH_STEPS = 8
+_MIN_MAX_BATCH_STEPS = 1
+_HARD_MAX_BATCH_STEPS = 10
+
+_GUI_LOCAL_HOST_RE = re.compile(r"\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.local)\b", re.IGNORECASE)
+_SHELL_HTTP_CLIENT_RE = re.compile(
+    r"\b(?:curl|wget|httpie|nc|ncat|telnet)\b"
+    r"|\b(?:urllib\.request|urllib3|http\.client|aiohttp|urlopen|create_connection)\b"
+    r"|\b(?:requests|httpx)\s*\.\s*(?:get|post|put|patch|delete|head|options|request|Session|Client|AsyncClient)\b"
+    r"|\b(?:import|from)\s+(?:requests|httpx|urllib)\b",
+    re.IGNORECASE,
+)
+_SHELL_X11_BYPASS_RE = re.compile(
+    r"\b(?:xdotool|scrot|xclip|xsel)\b|\bimport\s+-window\b",
+    re.IGNORECASE,
+)
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+_LAST_OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d|\$\{?[A-Za-z_]\w*\}?)"
+_RFC1918_RE_STR = (
+    rf"(?:10\.{_OCTET}\.{_OCTET}\.{_LAST_OCTET}"
+    rf"|172\.(?:1[6-9]|2\d|3[01])\.{_OCTET}\.{_LAST_OCTET}"
+    rf"|192\.168\.{_OCTET}\.{_LAST_OCTET})"
+)
+_SHELL_PRIVATE_IP_TARGET_RE = re.compile(
+    rf"(?:https?://|//)({_RFC1918_RE_STR})(?::\d+|/|[\s'\"`)]|$)"
+    rf"|['\"]({_RFC1918_RE_STR})['\"]\s*,\s*\d{{2,5}}\b"
+    rf"|\b(?:nc|ncat|telnet)\s+(?:-[^\s]+\s+)*({_RFC1918_RE_STR})\s+\d{{2,5}}\b"
+    rf"|\b(?:curl|wget)\b[^\n;|&]*?\s({_RFC1918_RE_STR}):\d{{2,5}}\b",
+    re.IGNORECASE,
+)
+_SHELL_ETC_HOSTS_WRITE_RE = re.compile(
+    r"(?:>>?|\btee\b[^\n;|&]*)\s*/etc/hosts\b"
+    r"|open\s*\(\s*['\"]/etc/hosts['\"]\s*,\s*['\"][^'\"]*[wa+]",
+    re.IGNORECASE,
+)
+
+
+def _clamp_max_batch_steps(max_batch_steps: int) -> int:
+    return max(_MIN_MAX_BATCH_STEPS, min(_HARD_MAX_BATCH_STEPS, int(max_batch_steps)))
+
+
+def _sub_action_item_schema() -> dict[str, object]:
+    return {
         "type": "object",
         "properties": {
-            "action": {
-                "type": "string",
-                "enum": [
-                    "screenshot",
-                    "zoom",
-                    "click",
-                    "double_click",
-                    "triple_click",
-                    "clear_and_type",
-                    "drag",
-                    "type_text",
-                    "key",
-                    "scroll",
-                    "wait",
-                ],
-            },
+            "action": {"type": "string", "enum": sorted(_MUTATING_ACTIONS)},
             "x_norm": {"type": "number", "minimum": 0, "maximum": 1000},
             "y_norm": {"type": "number", "minimum": 0, "maximum": 1000},
             "end_x_norm": {"type": "number", "minimum": 0, "maximum": 1000},
@@ -89,18 +110,234 @@ GUI_ACTION_SPEC = ToolSpec(
                 "items": {"type": "integer"},
                 "minItems": 4,
                 "maxItems": 4,
-                "description": "Tùy chọn vùng [x0, y0, x1, y1] (pixel màn hình) khi action='zoom' hoặc click theo ảnh đã zoom.",
             },
             "wait_sec": {"type": "number", "default": 0.5},
         },
         "required": ["action"],
-    },
-)
+    }
 
-_MUTATING_ACTIONS = frozenset(
-    {"click", "double_click", "triple_click", "clear_and_type", "drag", "type_text", "key", "scroll", "wait"}
-)
-_THUMB_SIZE = (160, 100)
+
+def build_gui_action_spec(*, enable_batching: bool = True, max_batch_steps: int = _DEFAULT_MAX_BATCH_STEPS) -> ToolSpec:
+    """Build feature-flagged OpenAI ToolSpec for `gui_action`."""
+    limit = _clamp_max_batch_steps(max_batch_steps)
+    action_enum = [
+        "screenshot",
+        "zoom",
+        "click",
+        "double_click",
+        "triple_click",
+        "clear_and_type",
+        "drag",
+        "type_text",
+        "key",
+        "scroll",
+        "wait",
+    ]
+    description = (
+        "Tương tác màn hình desktop GUI (tự động hỗ trợ cả HTTP Desktop 1280x720 lẫn X11 DISPLAY=:99 1280x800). "
+        "QUY TẮC BẮT BUỘC: truyền tọa độ chuẩn hóa `x_norm`, `y_norm` trong khoảng **0..1000** (KHÔNG dùng pixel thô). "
+        "TUYỆT ĐỐI KHÔNG thoát ra `run_shell` để chạy `xdotool`, `import`, `scrot`, hay `curl http://gui.local:8000` — "
+        "mọi thao tác màn hình BẮT BUỘC đi qua `gui_action`. "
+        "Mẹo tăng tốc: để ghi đè ô nhập liệu trong 1 lượt duy nhất (an toàn cho cả Tkinter lẫn Chromium), "
+        "dùng `action='clear_and_type'` với `(x_norm, y_norm, text)` (hoặc `triple_click` để bôi đen dòng). "
+        "Lưu ý: `scroll` trên HTTP chỉ hỗ trợ `up`/`down` và tự clamp `amount` trong khoảng `1..10`."
+    )
+    properties: dict[str, object] = {
+        "action": {"type": "string", "enum": action_enum},
+        "x_norm": {"type": "number", "minimum": 0, "maximum": 1000},
+        "y_norm": {"type": "number", "minimum": 0, "maximum": 1000},
+        "end_x_norm": {"type": "number", "minimum": 0, "maximum": 1000},
+        "end_y_norm": {"type": "number", "minimum": 0, "maximum": 1000},
+        "text": {"type": "string"},
+        "key": {"type": "string"},
+        "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+        "amount": {"type": "integer", "default": 3},
+        "crop_box": {
+            "type": "array",
+            "items": {"type": "integer"},
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "Tùy chọn vùng [x0, y0, x1, y1] (pixel màn hình) khi action='zoom' hoặc click theo ảnh đã zoom.",
+        },
+        "enhance": {
+            "type": "string",
+            "enum": ["none", "auto", "red_stamp"],
+            "default": "none",
+            "description": (
+                "Tùy chọn tăng tương phản khi action='zoom' (auto cho chữ mờ, red_stamp cho con dấu đỏ). "
+                "Với ảnh tài liệu nhỏ: ưu tiên nút phóng to trong ứng dụng hoặc crop 1 vùng đủ rộng (vd 400×250px) "
+                "thay vì cắt từng dòng nhỏ liên tiếp."
+            ),
+        },
+        "wait_sec": {"type": "number", "default": 0.5},
+    }
+    if enable_batching:
+        action_enum.append("batch")
+        properties["actions"] = {
+            "type": "array",
+            "items": _sub_action_item_schema(),
+            "minItems": 1,
+            "maxItems": limit,
+            "description": (
+                f"Danh sách 1..{limit} bước thao tác an toàn khi action='batch' "
+                "(ví dụ nhiều ô `clear_and_type` trên cùng form hoặc chuỗi lật trang ngắn). "
+                "KHÔNG thêm 'screenshot' vào trong `actions` vì batch tự chụp ảnh cuối."
+            ),
+        }
+        description += (
+            f" Có thể dùng `action='batch'` với `actions=[...]` (tối đa {limit} bước chắc ăn đang hiển thị rõ, "
+            "ví dụ điền nhiều ô `clear_and_type` trên cùng form): chạy tuần tự, tự dừng khẩn cấp khi gặp lỗi "
+            "hoặc màn hình không đổi bất thường, và chụp 1 screenshot sau cùng."
+        )
+    return ToolSpec(
+        name="gui_action",
+        description=description,
+        parameters={
+            "type": "object",
+            "properties": properties,
+            "required": ["action"],
+        },
+    )
+
+
+GUI_ACTION_SPEC = build_gui_action_spec(enable_batching=True)
+
+
+def detect_gui_only_shell_violation(
+    command: str,
+    *,
+    gui_mode: GuiMode,
+    reachable_services: Sequence[str] = (),
+    probe_incomplete: bool = False,
+) -> list[str]:
+    """Return sorted `*.local` hosts that a `run_shell` HTTP/network command must not touch.
+
+    - Only active when `gui_mode` is `"http"` or `"x11"`.
+    - Requires an actual HTTP/network client token (`curl`, `wget`, `requests.get`,
+      `urllib.request`, etc.) so local file reads mentioning URLs are never blocked.
+    - `gui.local` is always blocked regardless of `reachable_services` or `probe_incomplete`.
+    - Other `*.local` hosts are blocked only when absent from `reachable_services` and the
+      Turn 0 service probe completed cleanly.
+    """
+    if gui_mode not in ("http", "x11") or not command:
+        return []
+    blocked: list[str] = []
+    if _SHELL_X11_BYPASS_RE.search(command):
+        blocked.append("x11-gui-shell")
+    if _SHELL_ETC_HOSTS_WRITE_RE.search(command):
+        blocked.append("etc-hosts-write")
+    if _SHELL_HTTP_CLIENT_RE.search(command):
+        hosts = sorted({match.lower() for match in _GUI_LOCAL_HOST_RE.findall(command)})
+        if hosts:
+            reachable_non_gui = {
+                str(entry).strip().lower().split(":", 1)[0]
+                for entry in reachable_services
+                if str(entry).strip() and str(entry).strip().lower().split(":", 1)[0] != "gui.local"
+            }
+            for host in hosts:
+                if host == "gui.local":
+                    blocked.append(host)
+                elif not probe_incomplete and host not in reachable_non_gui:
+                    blocked.append(host)
+        blocked.extend(
+            next(g for g in m.groups() if g)
+            for m in _SHELL_PRIVATE_IP_TARGET_RE.finditer(command)
+        )
+    return sorted(set(blocked))
+
+
+def format_gui_only_block_message(blocked_hosts: Sequence[str], *, gui_mode: GuiMode) -> str:
+    """Format a concise rejection message when `run_shell` targets GUI-only hosts."""
+    host_list = ", ".join(blocked_hosts)
+    return (
+        f"[GUI_ONLY BLOCKED] Blocked run_shell HTTP/network access to [{host_list}] "
+        f"(gui_mode={gui_mode!r}). Round 2 requires completing GUI-only services strictly via "
+        "`gui_action` on the virtual screen — do not use curl/wget/Python HTTP clients against them. "
+        "Local file reads under /app (PDFs, policies, outputs) remain allowed in run_shell."
+    )
+
+
+def _boxes_overlap_ratio(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """Return intersection / min(area_a, area_b) to catch jittered or sub-cropped zooms."""
+    ix0 = max(a[0], b[0])
+    iy0 = max(a[1], b[1])
+    ix1 = min(a[2], b[2])
+    iy1 = min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / float(min(area_a, area_b))
+
+
+def _resolve_full_screen_norm(
+    x_norm: float | None,
+    y_norm: float | None,
+    width: int,
+    height: int,
+    crop_box: tuple[int, int, int, int] | None,
+) -> tuple[int, int] | None:
+    """Map pointer coordinates (including zoomed `crop_box` clicks) to full-screen `0..1000`."""
+    if x_norm is None or y_norm is None:
+        return None
+    px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
+    nx = int(round((px / max(1, width)) * 1000.0))
+    ny = int(round((py / max(1, height)) * 1000.0))
+    return (max(0, min(1000, nx)), max(0, min(1000, ny)))
+
+
+def _record_region_hit(
+    clusters: list[dict[str, int]],
+    x_norm: int,
+    y_norm: int,
+    radius: int = 25,
+) -> dict[str, int]:
+    """Group `(x_norm, y_norm)` into an existing nearby cluster or create a new one."""
+    for cluster in clusters:
+        if abs(cluster["x_norm"] - x_norm) <= radius and abs(cluster["y_norm"] - y_norm) <= radius:
+            count = cluster["count"]
+            cluster["x_norm"] = int(round((cluster["x_norm"] * count + x_norm) / (count + 1)))
+            cluster["y_norm"] = int(round((cluster["y_norm"] * count + y_norm) / (count + 1)))
+            cluster["count"] = count + 1
+            return cluster
+    new_cluster = {"x_norm": int(x_norm), "y_norm": int(y_norm), "count": 1}
+    clusters.append(new_cluster)
+    return new_cluster
+
+
+def _top_regions(clusters: list[dict[str, int]], limit: int = 4) -> list[dict[str, int]]:
+    ordered = sorted(clusters, key=lambda c: (-c["count"], c["y_norm"], c["x_norm"]))
+    return [dict(c) for c in ordered[: max(1, limit)]]
+
+
+def _format_regions(clusters: Sequence[dict[str, int]], limit: int = 4) -> str:
+    items = list(clusters)[: max(1, limit)]
+    return ", ".join(f"({c['x_norm']}, {c['y_norm']}) x{c['count']}" for c in items)
+
+
+def _to_optional_float(value: object, field_name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a number, got {value!r}")
+    return float(value)
+
+
+def _to_int(value: object, field_name: str, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be an integer, got {value!r}")
+    return int(value)
+
+
+def _to_float(value: object, field_name: str, default: float) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field_name} must be a number, got {value!r}")
+    return float(value)
 
 
 def default_screen_size(mode: GuiMode) -> tuple[int, int]:
@@ -217,7 +454,15 @@ _X11_KEY_ALIASES = {
 
 def _normalize_key_tokens(key: str) -> list[str]:
     """Normalize common VLM key names/chords into canonical keysym tokens shared by X11 & HTTP."""
-    parts = [p.strip() for p in (key or "").split("+") if p.strip()]
+    raw = (key or "").strip()
+    if "+" not in raw and "-" in raw:
+        hyphen_parts = [p.strip() for p in raw.split("-") if p.strip()]
+        if len(hyphen_parts) >= 2 and hyphen_parts[0].lower() in _X11_MODIFIER_ALIASES:
+            parts = hyphen_parts
+        else:
+            parts = [raw] if raw else []
+    else:
+        parts = [p.strip() for p in raw.split("+") if p.strip()]
     if not parts:
         return ["Return"]
     has_modifier = any(p.lower() in _X11_MODIFIER_ALIASES for p in parts)
@@ -293,11 +538,16 @@ def build_x11_command(
         steps: list[str] = []
         if x_norm is not None and y_norm is not None:
             px, py = norm_to_screen_px(x_norm, y_norm, width, height, crop_box)
-            # Triple-click clears single-line Tkinter Entry fields where Ctrl+A may be ignored.
+            # Triple-click + Home/Shift+End clears single-line Tkinter Entry fields where Ctrl+A may be ignored.
             steps.append(
                 f"{prefix}xdotool mousemove {px} {py} click --repeat 3 --delay 40 1 "
                 f"&& sleep 0.04 && {prefix}xdotool key --clearmodifiers BackSpace && sleep 0.03"
             )
+        steps.append(
+            f"{prefix}xdotool key --clearmodifiers Home && sleep 0.02 "
+            f"&& {prefix}xdotool key --clearmodifiers shift+End && sleep 0.02 "
+            f"&& {prefix}xdotool key --clearmodifiers BackSpace && sleep 0.02"
+        )
         # Follow with Ctrl+A + BackSpace to clear multi-line Chromium/GTK/Qt textareas cleanly.
         steps.append(
             f"{prefix}xdotool key --clearmodifiers ctrl+a && sleep 0.03 "
@@ -476,7 +726,12 @@ class UnifiedGuiTool:
         post_action_delay_sec: float = 0.0,
         unchanged_threshold_pct: float = 0.045,
         settle_retry_delay_sec: float = 0.35,
-        history_window: int = 8,
+        history_window: int = 24,
+        enable_batching: bool = True,
+        max_batch_steps: int = _DEFAULT_MAX_BATCH_STEPS,
+        batch_step_delay_sec: float = 0.08,
+        batch_unchanged_abort_streak: int = 2,
+        region_cluster_radius: int = 25,
     ) -> None:
         if isinstance(jpeg_quality, bool) or not (1 <= int(jpeg_quality) <= 95):
             raise ValueError(f"jpeg_quality must be in 1..95, got {jpeg_quality!r}")
@@ -491,10 +746,23 @@ class UnifiedGuiTool:
         self.unchanged_threshold_pct = max(0.0, float(unchanged_threshold_pct))
         self.settle_retry_delay_sec = max(0.0, float(settle_retry_delay_sec))
         self.history_window = max(2, int(history_window))
+        self.enable_batching = bool(enable_batching)
+        self.max_batch_steps = _clamp_max_batch_steps(max_batch_steps)
+        self.batch_step_delay_sec = max(0.0, float(batch_step_delay_sec))
+        self.batch_unchanged_abort_streak = max(1, int(batch_unchanged_abort_streak))
+        self.region_cluster_radius = max(1, int(region_cluster_radius))
         self._last_screen_thumb: bytes | None = None
         self._unchanged_streak: int = 0
         self._screen_history: list[bytes] = []
         self._oscillation_count: int = 0
+        self._no_progress_clusters: list[dict[str, int]] = []
+        self._oscillation_clusters: list[dict[str, int]] = []
+        self._last_pointer_norm: tuple[int, int] | None = None
+        self._recent_revisited_window: list[bool] = []
+        self._novel_screen_streak: int = 0
+        self._recent_zoom_boxes: list[tuple[tuple[int, int, int, int], str]] = []
+        self._consecutive_zooms: int = 0
+        self._nav_click_clusters: list[dict[str, int]] = []
         self._lock = asyncio.Lock()
 
     def _record_screen_thumb(self, curr_thumb: bytes) -> None:
@@ -514,12 +782,190 @@ class UnifiedGuiTool:
                 return len(self._screen_history) - idx
         return None
 
+    def _record_revisit_flag(self, revisited: bool) -> None:
+        self._recent_revisited_window.append(revisited)
+        if len(self._recent_revisited_window) > 16:
+            del self._recent_revisited_window[:-16]
+
+    def _apply_screen_feedback(
+        self,
+        *,
+        action: str,
+        out_text: str,
+        metadata: dict[str, object],
+        diff_pct: float,
+        screen_changed: bool,
+        curr_thumb: bytes,
+        pointer_norm: tuple[int, int] | None,
+        skip_no_progress_record: bool = False,
+    ) -> str:
+        """Update screen-diff / oscillation state, populate metadata, and append warnings."""
+        metadata["screen_diff_pct"] = round(diff_pct, 4)
+        metadata["screen_changed"] = screen_changed
+        metadata["oscillation_loop_escalated"] = False
+        metadata["repeated_regions"] = []
+
+        if action == "wait":
+            if screen_changed:
+                self._record_screen_thumb(curr_thumb)
+            self._last_screen_thumb = curr_thumb
+            metadata["unchanged_streak"] = self._unchanged_streak
+            metadata["loop_detected"] = False
+            metadata["loop_steps_ago"] = None
+            metadata["oscillation_count"] = self._oscillation_count
+            metadata["no_progress_regions"] = _top_regions(self._no_progress_clusters)
+            return out_text
+
+        if not screen_changed:
+            self._last_screen_thumb = curr_thumb
+            self._unchanged_streak += 1
+            self._novel_screen_streak = 0
+            dead_cluster: dict[str, int] | None = None
+            if pointer_norm is not None and not skip_no_progress_record:
+                dead_cluster = _record_region_hit(
+                    self._no_progress_clusters,
+                    pointer_norm[0],
+                    pointer_norm[1],
+                    radius=self.region_cluster_radius,
+                )
+            elif pointer_norm is not None:
+                # Retrieve matching cluster count already logged during batch sub-steps.
+                for c in self._no_progress_clusters:
+                    if (
+                        abs(c["x_norm"] - pointer_norm[0]) <= self.region_cluster_radius
+                        and abs(c["y_norm"] - pointer_norm[1]) <= self.region_cluster_radius
+                    ):
+                        dead_cluster = c
+                        break
+            metadata["unchanged_streak"] = self._unchanged_streak
+            metadata["loop_detected"] = False
+            metadata["loop_steps_ago"] = None
+            metadata["oscillation_count"] = self._oscillation_count
+            metadata["no_progress_regions"] = _top_regions(self._no_progress_clusters)
+            if self._unchanged_streak >= 2:
+                crop_hint = ""
+                if pointer_norm is not None:
+                    tx, ty = norm_to_screen_px(pointer_norm[0], pointer_norm[1], self.width, self.height)
+                    suggested_crop = _derive_zoom_crop_box_from_px(tx, ty, self.width, self.height)
+                    metadata["suggested_zoom_crop_box"] = suggested_crop
+                    crop_hint = f" with crop_box={list(suggested_crop)}"
+                out_text += (
+                    f" | WARN: screen unchanged x{self._unchanged_streak} ({diff_pct:.2f}%) — "
+                    f"strongly recommend action='zoom'{crop_hint} around target or trying Tab/Escape."
+                )
+            else:
+                out_text += (
+                    f" | WARN: screen unchanged ({diff_pct:.2f}%) — "
+                    "click may have missed, input not focused, or scroll reached limit."
+                )
+            if dead_cluster is not None and dead_cluster["count"] >= 2:
+                out_text += (
+                    f" Repeated dead region: ({dead_cluster['x_norm']}, {dead_cluster['y_norm']}) "
+                    f"x{dead_cluster['count']} — stop clicking this spot."
+                )
+            if pointer_norm is not None:
+                self._last_pointer_norm = pointer_norm
+            return out_text
+
+        # Screen changed — clear stale repeated-zoom cache
+        self._recent_zoom_boxes.clear()
+        self._consecutive_zooms = 0
+        self._unchanged_streak = 0
+        revisited = self._find_revisited_state(curr_thumb)
+        self._record_screen_thumb(curr_thumb)
+        self._last_screen_thumb = curr_thumb
+        metadata["unchanged_streak"] = 0
+
+        if pointer_norm is not None:
+            nav_cluster = _record_region_hit(
+                self._nav_click_clusters,
+                pointer_norm[0],
+                pointer_norm[1],
+                radius=self.region_cluster_radius,
+            )
+        else:
+            nav_cluster = None
+
+        if revisited is not None:
+            self._oscillation_count += 1
+            self._novel_screen_streak = 0
+            self._record_revisit_flag(True)
+            if self._oscillation_count == 1 and self._last_pointer_norm is not None:
+                _record_region_hit(
+                    self._oscillation_clusters,
+                    self._last_pointer_norm[0],
+                    self._last_pointer_norm[1],
+                    radius=self.region_cluster_radius,
+                )
+            if pointer_norm is not None:
+                _record_region_hit(
+                    self._oscillation_clusters,
+                    pointer_norm[0],
+                    pointer_norm[1],
+                    radius=self.region_cluster_radius,
+                )
+            repeated_regions = _top_regions(self._oscillation_clusters)
+            escalated = self._oscillation_count >= 3 or sum(self._recent_revisited_window) >= 3
+            metadata["loop_detected"] = True
+            metadata["loop_steps_ago"] = revisited
+            metadata["oscillation_count"] = self._oscillation_count
+            metadata["oscillation_loop_escalated"] = escalated
+            metadata["repeated_regions"] = repeated_regions
+            metadata["no_progress_regions"] = _top_regions(self._no_progress_clusters)
+            if escalated:
+                metadata["escalation_reason"] = "oscillation_loop_ge_3"
+                region_note = (
+                    f"Repeated regions to STOP CLICKING: {_format_regions(repeated_regions)}. "
+                    if repeated_regions
+                    else "STOP repeating the same recent navigation controls. "
+                )
+                out_text += (
+                    f" | WARN: oscillation loop ESCALATED x{self._oscillation_count} "
+                    f"(revisited state from {revisited} steps ago) — {region_note}"
+                    "Switch strategy now: use search/filter input, press Ctrl+F, "
+                    "scroll the main list/table, action='zoom' to inspect button labels, "
+                    "or switch to a different tab/section."
+                )
+            elif self._oscillation_count >= 2:
+                out_text += (
+                    f" | WARN: oscillation loop detected x{self._oscillation_count} "
+                    f"(revisited state from {revisited} steps ago) — break the loop: "
+                    "try action='zoom', scroll, keyboard navigation (Tab/Escape), or a different control."
+                )
+            else:
+                out_text += (
+                    f" | WARN: screen returned to state from {revisited} steps ago "
+                    "(possible loop) — verify progress or try a different UI action."
+                )
+        else:
+            self._oscillation_count = 0
+            self._record_revisit_flag(False)
+            self._novel_screen_streak += 1
+            if self._novel_screen_streak >= 2:
+                self._oscillation_clusters.clear()
+                self._no_progress_clusters.clear()
+            metadata["loop_detected"] = False
+            metadata["loop_steps_ago"] = None
+            metadata["oscillation_count"] = 0
+            metadata["no_progress_regions"] = _top_regions(self._no_progress_clusters)
+            if nav_cluster is not None and nav_cluster["count"] >= 6:
+                out_text += (
+                    f" | Tip: clicked ({nav_cluster['x_norm']}, {nav_cluster['y_norm']}) "
+                    f"x{nav_cluster['count']} — if flipping multiple pages, use action='batch' "
+                    "or check search/filter/scroll instead of single-stepping."
+                )
+
+        if pointer_norm is not None:
+            self._last_pointer_norm = pointer_norm
+        return out_text
+
     async def _capture_screenshot(
         self,
         env: EnvAdapter,
         *,
         action_label: str,
         crop_box: tuple[int, int, int, int] | None = None,
+        enhance: Literal["none", "auto", "red_stamp"] = "none",
     ) -> tuple[ImagePayload | None, tuple[int, int] | None, bytes | None, str | None]:
         """Capture current desktop screenshot via HTTP/X11, encode on host, and never leak base64."""
         cmd = build_screenshot_command(self.mode, self.screenshot_remote_path)
@@ -553,19 +999,457 @@ class UnifiedGuiTool:
                     orig_w, orig_h = oriented.size
                     curr_thumb = compute_image_thumb(oriented) if crop_box is None else None
                 self.width, self.height = orig_w, orig_h
+                effective_zoom_scale = self.zoom_scale
+                if crop_box is not None:
+                    cw = max(1, crop_box[2] - crop_box[0])
+                    ch = max(1, crop_box[3] - crop_box[1])
+                    if cw < 360 or ch < 120:
+                        max_fit = min(self.max_edge / float(cw), self.max_edge / float(ch))
+                        effective_zoom_scale = min(4.0, max(self.zoom_scale, max_fit))
                 payload = encode_image_file(
                     local_file,
                     crop_box=crop_box,
-                    zoom_scale=self.zoom_scale,
+                    zoom_scale=effective_zoom_scale,
                     max_edge=self.max_edge,
                     source_ref=f"gui:{self.mode}:{action_label}",
                     prefer_jpeg_over_bytes=self.prefer_jpeg_over_bytes,
                     jpeg_quality=self.jpeg_quality,
+                    enhance=enhance,
                 )
             except (FileNotFoundError, UnidentifiedImageError, OSError, ValueError) as exc:
                 return None, None, None, f"invalid screenshot image: {exc}"
 
         return payload, (orig_w, orig_h), curr_thumb, None
+
+    async def _execute_single_mutating_action(
+        self,
+        env: EnvAdapter,
+        action: str,
+        *,
+        x_norm: float | None = None,
+        y_norm: float | None = None,
+        text: str | None = None,
+        key: str | None = None,
+        direction: str | None = None,
+        amount: int = 3,
+        end_x_norm: float | None = None,
+        end_y_norm: float | None = None,
+        crop_box: tuple[int, int, int, int] | None = None,
+        wait_sec: float = 0.5,
+    ) -> tuple[bool, str, dict[str, object]]:
+        """Execute a single validated mutating action over X11 or HTTP Desktop."""
+        if self.mode == "x11":
+            cmd = build_x11_command(
+                action,
+                width=self.width,
+                height=self.height,
+                x_norm=x_norm,
+                y_norm=y_norm,
+                end_x_norm=end_x_norm,
+                end_y_norm=end_y_norm,
+                text=text,
+                key=key,
+                direction=direction,
+                amount=amount,
+                crop_box=crop_box,
+                wait_sec=wait_sec,
+            )
+            metadata: dict[str, object] = {"mode": "x11", "action": action, "command": cmd}
+            res = await env.exec(cmd, timeout_sec=15)
+            action_failed = res.exit_code != 0 or bool(getattr(res, "timed_out", False))
+            action_out = f"[x11 {action} exit={res.exit_code}] {res.stdout or res.stderr}".strip()
+            return action_failed, action_out, metadata
+
+        payloads = build_http_action_sequence(
+            action,
+            width=self.width,
+            height=self.height,
+            x_norm=x_norm,
+            y_norm=y_norm,
+            end_x_norm=end_x_norm,
+            end_y_norm=end_y_norm,
+            text=text,
+            key=key,
+            direction=direction,
+            amount=amount,
+            crop_box=crop_box,
+            wait_sec=wait_sec,
+        )
+        metadata = {"mode": "http", "action": action}
+        if len(payloads) == 1:
+            metadata["payload"] = payloads[0]
+        else:
+            metadata["payloads"] = payloads
+        action_failed = False
+        last_exit = 0
+        http_status_part = ""
+        body_out = ""
+        err_text = ""
+        for step_idx, body in enumerate(payloads):
+            if step_idx > 0:
+                await asyncio.sleep(0.04)
+            step_res = await env.exec(_build_http_curl_cmd(body), timeout_sec=15)
+            last_exit = step_res.exit_code
+            raw_stdout = step_res.stdout or ""
+            err_text = step_res.stderr or ""
+            body_out = raw_stdout
+            http_status_part = ""
+            step_failed = step_res.exit_code != 0 or bool(getattr(step_res, "timed_out", False))
+            m = _HTTP_STATUS_MARKER_RE.search(raw_stdout)
+            if m:
+                http_code = int(m.group(1))
+                metadata["http_status"] = http_code
+                body_out = raw_stdout[: m.start()].strip()
+                http_status_part = f" http={http_code}"
+                if http_code == 0 or http_code >= 400:
+                    step_failed = True
+            if _is_soft_http_error(body_out):
+                step_failed = True
+            if step_failed:
+                action_failed = True
+                break
+        action_out = f"[http_gui {action} exit={last_exit}{http_status_part}] {body_out or err_text}".strip()
+        return action_failed, action_out, metadata
+
+    def _validate_batch_steps(
+        self,
+        actions: Sequence[dict[str, object]] | None,
+    ) -> tuple[list[dict[str, object]] | None, ToolResult | None]:
+        if not isinstance(actions, Sequence) or isinstance(actions, (str, bytes)) or len(actions) == 0:
+            return None, ToolResult(
+                output=f"[gui {self.mode} batch] actions must be a non-empty list of action objects.",
+                is_error=True,
+                metadata={
+                    "mode": self.mode,
+                    "action": "batch",
+                    "executed_steps": 0,
+                    "completed_steps": 0,
+                    "stopped_reason": "invalid_batch",
+                },
+            )
+        if len(actions) > self.max_batch_steps:
+            return None, ToolResult(
+                output=(
+                    f"[gui {self.mode} batch] batch size {len(actions)} exceeds "
+                    f"max_batch_steps={self.max_batch_steps}; split into smaller batches."
+                ),
+                is_error=True,
+                metadata={
+                    "mode": self.mode,
+                    "action": "batch",
+                    "max_batch_steps": self.max_batch_steps,
+                    "total_steps": len(actions),
+                    "executed_steps": 0,
+                    "completed_steps": 0,
+                    "skipped_steps": len(actions),
+                    "stopped_reason": "batch_limit_exceeded",
+                },
+            )
+
+        validated: list[dict[str, object]] = []
+        for idx, raw_step in enumerate(actions, start=1):
+            if not isinstance(raw_step, dict):
+                return None, ToolResult(
+                    output=f"[gui {self.mode} batch] step {idx} must be an object, got {type(raw_step).__name__}.",
+                    is_error=True,
+                    metadata={
+                        "mode": self.mode,
+                        "action": "batch",
+                        "total_steps": len(actions),
+                        "executed_steps": 0,
+                        "completed_steps": 0,
+                        "skipped_steps": len(actions),
+                        "stopped_reason": "invalid_batch_step",
+                    },
+                )
+            sub_action = str(raw_step.get("action", "")).strip()
+            if sub_action not in _MUTATING_ACTIONS:
+                return None, ToolResult(
+                    output=(
+                        f"[gui {self.mode} batch] step {idx} action {sub_action!r} is not allowed in batch; "
+                        f"allowed: {sorted(_MUTATING_ACTIONS)}."
+                    ),
+                    is_error=True,
+                    metadata={
+                        "mode": self.mode,
+                        "action": "batch",
+                        "total_steps": len(actions),
+                        "executed_steps": 0,
+                        "completed_steps": 0,
+                        "skipped_steps": len(actions),
+                        "stopped_reason": "invalid_batch_step",
+                    },
+                )
+            try:
+                norm_crop = _normalize_crop_box(raw_step.get("crop_box"), width=self.width, height=self.height)
+                step_spec: dict[str, object] = {
+                    "action": sub_action,
+                    "x_norm": _to_optional_float(raw_step.get("x_norm"), "x_norm"),
+                    "y_norm": _to_optional_float(raw_step.get("y_norm"), "y_norm"),
+                    "end_x_norm": _to_optional_float(raw_step.get("end_x_norm"), "end_x_norm"),
+                    "end_y_norm": _to_optional_float(raw_step.get("end_y_norm"), "end_y_norm"),
+                    "text": None if raw_step.get("text") is None else str(raw_step.get("text")),
+                    "key": None if raw_step.get("key") is None else str(raw_step.get("key")),
+                    "direction": None if raw_step.get("direction") is None else str(raw_step.get("direction")),
+                    "amount": _to_int(raw_step.get("amount"), "amount", 3),
+                    "crop_box": norm_crop,
+                    "wait_sec": _to_float(raw_step.get("wait_sec"), "wait_sec", 0.5),
+                }
+                if self.mode == "x11":
+                    build_x11_command(
+                        sub_action,
+                        width=self.width,
+                        height=self.height,
+                        x_norm=step_spec["x_norm"],  # type: ignore[arg-type]
+                        y_norm=step_spec["y_norm"],  # type: ignore[arg-type]
+                        end_x_norm=step_spec["end_x_norm"],  # type: ignore[arg-type]
+                        end_y_norm=step_spec["end_y_norm"],  # type: ignore[arg-type]
+                        text=step_spec["text"],  # type: ignore[arg-type]
+                        key=step_spec["key"],  # type: ignore[arg-type]
+                        direction=step_spec["direction"],  # type: ignore[arg-type]
+                        amount=step_spec["amount"],  # type: ignore[arg-type]
+                        crop_box=norm_crop,
+                        wait_sec=step_spec["wait_sec"],  # type: ignore[arg-type]
+                    )
+                else:
+                    build_http_action_sequence(
+                        sub_action,
+                        width=self.width,
+                        height=self.height,
+                        x_norm=step_spec["x_norm"],  # type: ignore[arg-type]
+                        y_norm=step_spec["y_norm"],  # type: ignore[arg-type]
+                        end_x_norm=step_spec["end_x_norm"],  # type: ignore[arg-type]
+                        end_y_norm=step_spec["end_y_norm"],  # type: ignore[arg-type]
+                        text=step_spec["text"],  # type: ignore[arg-type]
+                        key=step_spec["key"],  # type: ignore[arg-type]
+                        direction=step_spec["direction"],  # type: ignore[arg-type]
+                        amount=step_spec["amount"],  # type: ignore[arg-type]
+                        crop_box=norm_crop,
+                        wait_sec=step_spec["wait_sec"],  # type: ignore[arg-type]
+                    )
+            except ValueError as exc:
+                return None, ToolResult(
+                    output=f"[gui {self.mode} batch] invalid step {idx} ({sub_action}): {exc}",
+                    is_error=True,
+                    metadata={
+                        "mode": self.mode,
+                        "action": "batch",
+                        "total_steps": len(actions),
+                        "executed_steps": 0,
+                        "completed_steps": 0,
+                        "skipped_steps": len(actions),
+                        "stopped_reason": "invalid_batch_step",
+                    },
+                )
+            validated.append(step_spec)
+        return validated, None
+
+    async def _run_batch(
+        self,
+        env: EnvAdapter,
+        actions: Sequence[dict[str, object]] | None,
+    ) -> ToolResult:
+        if not self.enable_batching:
+            return ToolResult(
+                output=f"[gui {self.mode} batch] batching is disabled (enable_batching=False).",
+                is_error=True,
+                metadata={
+                    "mode": self.mode,
+                    "action": "batch",
+                    "batch_disabled": True,
+                    "executed_steps": 0,
+                    "completed_steps": 0,
+                },
+            )
+
+        validated_steps, validation_err = self._validate_batch_steps(actions)
+        if validation_err is not None or validated_steps is None:
+            return validation_err  # type: ignore[return-value]
+
+        total_steps = len(validated_steps)
+        batch_start_thumb = self._last_screen_thumb
+        step_prev_thumb = self._last_screen_thumb
+        batch_unchanged_streak = 0
+        executed_steps = 0
+        completed_steps = 0
+        stopped_reason: str | None = None
+        failed_step: int | None = None
+        last_error_detail = ""
+        step_results: list[dict[str, object]] = []
+        step_tokens: list[str] = []
+        last_shot: ImagePayload | None = None
+        last_size: tuple[int, int] | None = None
+        last_thumb: bytes | None = None
+        last_shot_err: str | None = None
+        last_pointer_norm: tuple[int, int] | None = None
+        recorded_no_progress_in_batch = False
+
+        for idx, spec in enumerate(validated_steps, start=1):
+            sub_action = str(spec["action"])
+            sub_crop: tuple[int, int, int, int] | None = spec["crop_box"]  # type: ignore[assignment]
+            ptr_norm = (
+                _resolve_full_screen_norm(
+                    spec["x_norm"],  # type: ignore[arg-type]
+                    spec["y_norm"],  # type: ignore[arg-type]
+                    self.width,
+                    self.height,
+                    sub_crop,
+                )
+                if sub_action in _POINTER_ACTIONS
+                else None
+            )
+            if idx > 1 and self.batch_step_delay_sec > 0:
+                await asyncio.sleep(self.batch_step_delay_sec)
+            step_failed, step_out, step_meta = await self._execute_single_mutating_action(
+                env,
+                sub_action,
+                x_norm=spec["x_norm"],  # type: ignore[arg-type]
+                y_norm=spec["y_norm"],  # type: ignore[arg-type]
+                text=spec["text"],  # type: ignore[arg-type]
+                key=spec["key"],  # type: ignore[arg-type]
+                direction=spec["direction"],  # type: ignore[arg-type]
+                amount=spec["amount"],  # type: ignore[arg-type]
+                end_x_norm=spec["end_x_norm"],  # type: ignore[arg-type]
+                end_y_norm=spec["end_y_norm"],  # type: ignore[arg-type]
+                crop_box=sub_crop,
+                wait_sec=spec["wait_sec"],  # type: ignore[arg-type]
+            )
+            executed_steps = idx
+            if ptr_norm is not None:
+                last_pointer_norm = ptr_norm
+
+            if step_failed:
+                stopped_reason = "step_error"
+                failed_step = idx
+                last_error_detail = step_out
+                step_tokens.append(f"{idx}:{sub_action}=ERROR")
+                step_results.append(
+                    {
+                        "step": idx,
+                        "action": sub_action,
+                        "ok": False,
+                        "output": step_out,
+                        "http_status": step_meta.get("http_status"),
+                    }
+                )
+                break
+
+            completed_steps = idx
+            step_tokens.append(f"{idx}:{sub_action}=ok")
+            step_entry: dict[str, object] = {"step": idx, "action": sub_action, "ok": True}
+
+            shot, shot_size, curr_thumb, shot_err = await self._capture_screenshot(
+                env,
+                action_label=f"batch_s{idx}_{sub_action}",
+                crop_box=None,
+            )
+            last_shot, last_size, last_thumb, last_shot_err = shot, shot_size, curr_thumb, shot_err
+
+            if sub_action != "wait" and step_prev_thumb is not None and curr_thumb is not None:
+                step_diff = compute_diff_pct(step_prev_thumb, curr_thumb)
+                step_entry["screen_diff_pct"] = round(step_diff, 4)
+                if step_diff < self.unchanged_threshold_pct:
+                    batch_unchanged_streak += 1
+                    if ptr_norm is not None:
+                        _record_region_hit(
+                            self._no_progress_clusters,
+                            ptr_norm[0],
+                            ptr_norm[1],
+                            radius=self.region_cluster_radius,
+                        )
+                        recorded_no_progress_in_batch = True
+                    if idx < total_steps and batch_unchanged_streak >= self.batch_unchanged_abort_streak:
+                        stopped_reason = "screen_unchanged"
+                        step_results.append(step_entry)
+                        break
+                else:
+                    batch_unchanged_streak = 0
+
+            step_results.append(step_entry)
+            if curr_thumb is not None:
+                step_prev_thumb = curr_thumb
+
+        if stopped_reason == "step_error":
+            if self.post_action_delay_sec > 0:
+                await asyncio.sleep(self.post_action_delay_sec)
+            last_shot, last_size, last_thumb, last_shot_err = await self._capture_screenshot(
+                env,
+                action_label=f"batch_error_s{failed_step}",
+                crop_box=None,
+            )
+
+        skipped_steps = max(0, total_steps - executed_steps)
+        metadata: dict[str, object] = {
+            "mode": self.mode,
+            "action": "batch",
+            "total_steps": total_steps,
+            "executed_steps": executed_steps,
+            "completed_steps": completed_steps,
+            "skipped_steps": skipped_steps,
+            "stopped_reason": stopped_reason,
+            "failed_step": failed_step,
+            "step_results": step_results,
+            "oscillation_loop_escalated": False,
+            "repeated_regions": [],
+            "no_progress_regions": _top_regions(self._no_progress_clusters),
+        }
+
+        status_part = f"completed={completed_steps}/{total_steps} [{', '.join(step_tokens)}]"
+        if stopped_reason == "step_error":
+            status_part += f" | ABORTED at step {failed_step} (step_error): {last_error_detail}"
+        elif stopped_reason == "screen_unchanged":
+            status_part += (
+                f" | ABORTED after step {executed_steps} (screen_unchanged x{batch_unchanged_streak}); "
+                f"skipped={skipped_steps} remaining step(s)."
+            )
+        if skipped_steps > 0 and stopped_reason == "step_error":
+            status_part += f" | skipped={skipped_steps} remaining step(s)."
+
+        out_text = f"[gui {self.mode} batch] {status_part}"
+        if last_shot is not None:
+            sw, sh = last_size or (self.width, self.height)
+            metadata["screenshot_captured"] = True
+            metadata["screen_size"] = (sw, sh)
+            metadata["crop_box"] = None
+            out_text += f" | screenshot={last_shot.width}x{last_shot.height} (screen={sw}x{sh})"
+            if batch_start_thumb is not None and last_thumb is not None:
+                diff_pct = compute_diff_pct(batch_start_thumb, last_thumb)
+                screen_changed = diff_pct >= self.unchanged_threshold_pct
+                batch_has_non_wait = any(str(s["action"]) != "wait" for s in validated_steps[:executed_steps])
+                out_text = self._apply_screen_feedback(
+                    action="batch" if batch_has_non_wait else "wait",
+                    out_text=out_text,
+                    metadata=metadata,
+                    diff_pct=diff_pct,
+                    screen_changed=screen_changed,
+                    curr_thumb=last_thumb,
+                    pointer_norm=last_pointer_norm,
+                    skip_no_progress_record=recorded_no_progress_in_batch,
+                )
+            else:
+                if last_thumb is not None:
+                    self._record_screen_thumb(last_thumb)
+                    self._last_screen_thumb = last_thumb
+                metadata["screen_changed"] = None
+                metadata["unchanged_streak"] = self._unchanged_streak
+                metadata["loop_detected"] = False
+                metadata["loop_steps_ago"] = None
+                metadata["oscillation_count"] = self._oscillation_count
+            return ToolResult(
+                output=out_text,
+                images=(last_shot,),
+                is_error=(stopped_reason == "step_error"),
+                metadata=metadata,
+            )
+
+        metadata["screenshot_captured"] = False
+        metadata["screenshot_error"] = last_shot_err
+        return ToolResult(
+            output=f"{out_text} | screenshot_unavailable: {last_shot_err}",
+            images=(),
+            is_error=(stopped_reason == "step_error"),
+            metadata=metadata,
+        )
 
     async def act(
         self,
@@ -581,6 +1465,8 @@ class UnifiedGuiTool:
         end_y_norm: float | None = None,
         crop_box: Sequence[int | float] | None = None,
         wait_sec: float = 0.5,
+        actions: Sequence[dict[str, object]] | None = None,
+        enhance: Literal["none", "auto", "red_stamp"] = "none",
     ) -> ToolResult:
         async with self._lock:
             return await self._act_unlocked(
@@ -596,6 +1482,8 @@ class UnifiedGuiTool:
                 end_y_norm=end_y_norm,
                 crop_box=crop_box,
                 wait_sec=wait_sec,
+                actions=actions,
+                enhance=enhance,
             )
 
     async def _act_unlocked(
@@ -612,7 +1500,12 @@ class UnifiedGuiTool:
         end_y_norm: float | None = None,
         crop_box: Sequence[int | float] | None = None,
         wait_sec: float = 0.5,
+        actions: Sequence[dict[str, object]] | None = None,
+        enhance: Literal["none", "auto", "red_stamp"] = "none",
     ) -> ToolResult:
+        if action == "batch":
+            return await self._run_batch(env, actions)
+
         if action not in ("screenshot", "zoom") and action not in _MUTATING_ACTIONS:
             return ToolResult(
                 output=f"Unsupported GUI action: {action!r}",
@@ -646,6 +1539,13 @@ class UnifiedGuiTool:
             self._last_screen_thumb = curr_thumb
             self._unchanged_streak = 0
             self._oscillation_count = 0
+            self._oscillation_clusters.clear()
+            self._last_pointer_norm = None
+            self._recent_revisited_window.clear()
+            self._novel_screen_streak = 0
+            self._recent_zoom_boxes.clear()
+            self._consecutive_zooms = 0
+            self._nav_click_clusters.clear()
             sw, sh = screen_size or (self.width, self.height)
             return ToolResult(
                 output=f"[gui {self.mode} screenshot] {payload.width}x{payload.height} (screen={sw}x{sh})",
@@ -670,10 +1570,18 @@ class UnifiedGuiTool:
                         is_error=True,
                         metadata={"mode": self.mode, "action": "zoom"},
                     )
+            enh = str(enhance or "none").strip().lower()
+            if enh not in ("none", "auto", "red_stamp"):
+                return ToolResult(
+                    output=f"[gui {self.mode} zoom] invalid enhance={enhance!r}; expected 'none', 'auto', or 'red_stamp'.",
+                    is_error=True,
+                    metadata={"mode": self.mode, "action": "zoom", "crop_box": norm_crop},
+                )
             payload, screen_size, _thumb, err = await self._capture_screenshot(
                 env,
                 action_label="zoom",
                 crop_box=norm_crop,
+                enhance=enh,  # type: ignore[arg-type]
             )
             if err or payload is None:
                 return ToolResult(
@@ -682,18 +1590,51 @@ class UnifiedGuiTool:
                     metadata={"mode": self.mode, "action": "zoom", "crop_box": norm_crop},
                 )
             self._unchanged_streak = 0
+            self._consecutive_zooms += 1
+            zoom_key = (norm_crop, enh)
+            repeated_zoom = any(
+                prev_enh == enh and _boxes_overlap_ratio(norm_crop, prev_box) >= 0.45
+                for prev_box, prev_enh in self._recent_zoom_boxes
+            )
+            self._recent_zoom_boxes.append(zoom_key)
+            if len(self._recent_zoom_boxes) > 10:
+                del self._recent_zoom_boxes[:-10]
+            zoom_loop_escalated = self._consecutive_zooms >= 3
+            crop_h = max(1, norm_crop[3] - norm_crop[1])
             sw, sh = screen_size or (self.width, self.height)
+            out_msg = (
+                f"[gui {self.mode} zoom] {payload.width}x{payload.height} "
+                f"(screen={sw}x{sh}, crop_box={list(payload.crop_box) if payload.crop_box else None}, enhance={enh}). "
+                "Pass this crop_box back when clicking in the zoomed view."
+            )
+            if repeated_zoom:
+                out_msg += (
+                    " | WARN: repeated zoom on same/overlapping crop_box — you already received this crop; "
+                    "do NOT zoom this region again. Broaden crop_box, move to the next page/item, or proceed."
+                )
+            if zoom_loop_escalated:
+                out_msg += (
+                    f" | WARN: zoom loop ESCALATED (x{self._consecutive_zooms} consecutive zooms without changing screen) — "
+                    "STOP calling action='zoom'! Click an in-app Zoom/navigation button on the toolbar, "
+                    "proceed with what is visible, or move to the next page/form."
+                )
+            if (repeated_zoom or zoom_loop_escalated) and crop_h < 35:
+                out_msg += (
+                    " Tip: Cropping a tiny strip (<35px tall) cannot invent missing pixels — "
+                    "click an in-app Zoom+/Phóng to button or take ONE broader crop (e.g. 400x250px) "
+                    "instead of slicing line-by-line."
+                )
             return ToolResult(
-                output=(
-                    f"[gui {self.mode} zoom] {payload.width}x{payload.height} "
-                    f"(screen={sw}x{sh}, crop_box={list(payload.crop_box) if payload.crop_box else None}). "
-                    "Pass this crop_box back when clicking in the zoomed view."
-                ),
+                output=out_msg,
                 images=(payload,),
                 metadata={
                     "mode": self.mode,
                     "action": "zoom",
                     "crop_box": payload.crop_box,
+                    "enhance": enh,
+                    "repeated_zoom": repeated_zoom,
+                    "consecutive_zooms": self._consecutive_zooms,
+                    "zoom_loop_escalated": zoom_loop_escalated,
                     "screen_size": (sw, sh),
                     "width": payload.width,
                     "height": payload.height,
@@ -701,79 +1642,26 @@ class UnifiedGuiTool:
             )
 
         # Mutating actions (click, double_click, triple_click, clear_and_type, drag, type_text, key, scroll, wait)
+        pointer_norm = (
+            _resolve_full_screen_norm(x_norm, y_norm, self.width, self.height, norm_crop)
+            if action in _POINTER_ACTIONS
+            else None
+        )
         try:
-            if self.mode == "x11":
-                cmd = build_x11_command(
-                    action,
-                    width=self.width,
-                    height=self.height,
-                    x_norm=x_norm,
-                    y_norm=y_norm,
-                    end_x_norm=end_x_norm,
-                    end_y_norm=end_y_norm,
-                    text=text,
-                    key=key,
-                    direction=direction,
-                    amount=amount,
-                    crop_box=norm_crop,
-                    wait_sec=wait_sec,
-                )
-                metadata: dict[str, object] = {"mode": "x11", "action": action, "command": cmd}
-                label = "x11"
-                res = await env.exec(cmd, timeout_sec=15)
-                action_failed = res.exit_code != 0 or bool(getattr(res, "timed_out", False))
-                action_out = f"[{label} {action} exit={res.exit_code}] {res.stdout or res.stderr}".strip()
-            else:
-                payloads = build_http_action_sequence(
-                    action,
-                    width=self.width,
-                    height=self.height,
-                    x_norm=x_norm,
-                    y_norm=y_norm,
-                    end_x_norm=end_x_norm,
-                    end_y_norm=end_y_norm,
-                    text=text,
-                    key=key,
-                    direction=direction,
-                    amount=amount,
-                    crop_box=norm_crop,
-                    wait_sec=wait_sec,
-                )
-                metadata = {"mode": "http", "action": action}
-                if len(payloads) == 1:
-                    metadata["payload"] = payloads[0]
-                else:
-                    metadata["payloads"] = payloads
-                label = "http_gui"
-                action_failed = False
-                last_exit = 0
-                http_status_part = ""
-                body_out = ""
-                err_text = ""
-                for step_idx, body in enumerate(payloads):
-                    if step_idx > 0:
-                        await asyncio.sleep(0.04)
-                    step_res = await env.exec(_build_http_curl_cmd(body), timeout_sec=15)
-                    last_exit = step_res.exit_code
-                    raw_stdout = step_res.stdout or ""
-                    err_text = step_res.stderr or ""
-                    body_out = raw_stdout
-                    http_status_part = ""
-                    step_failed = step_res.exit_code != 0 or bool(getattr(step_res, "timed_out", False))
-                    m = _HTTP_STATUS_MARKER_RE.search(raw_stdout)
-                    if m:
-                        http_code = int(m.group(1))
-                        metadata["http_status"] = http_code
-                        body_out = raw_stdout[: m.start()].strip()
-                        http_status_part = f" http={http_code}"
-                        if http_code == 0 or http_code >= 400:
-                            step_failed = True
-                    if _is_soft_http_error(body_out):
-                        step_failed = True
-                    if step_failed:
-                        action_failed = True
-                        break
-                action_out = f"[{label} {action} exit={last_exit}{http_status_part}] {body_out or err_text}".strip()
+            action_failed, action_out, metadata = await self._execute_single_mutating_action(
+                env,
+                action,
+                x_norm=x_norm,
+                y_norm=y_norm,
+                text=text,
+                key=key,
+                direction=direction,
+                amount=amount,
+                end_x_norm=end_x_norm,
+                end_y_norm=end_y_norm,
+                crop_box=norm_crop,
+                wait_sec=wait_sec,
+            )
         except ValueError as exc:
             return ToolResult(
                 output=f"[gui {self.mode} {action}] invalid arguments: {exc}",
@@ -824,77 +1712,30 @@ class UnifiedGuiTool:
                 else:
                     metadata["settle_retried"] = False
 
-                metadata["screen_diff_pct"] = round(diff_pct, 4)
-                metadata["screen_changed"] = screen_changed
-
-                if action == "wait":
-                    if screen_changed:
-                        self._record_screen_thumb(curr_thumb)
-                    self._last_screen_thumb = curr_thumb
-                    metadata["unchanged_streak"] = self._unchanged_streak
-                    metadata["loop_detected"] = False
-                    metadata["loop_steps_ago"] = None
-                    metadata["oscillation_count"] = self._oscillation_count
-                elif not screen_changed:
-                    self._last_screen_thumb = curr_thumb
-                    self._unchanged_streak += 1
-                    metadata["unchanged_streak"] = self._unchanged_streak
-                    metadata["loop_detected"] = False
-                    metadata["loop_steps_ago"] = None
-                    metadata["oscillation_count"] = self._oscillation_count
-                    if self._unchanged_streak >= 2:
-                        crop_hint = ""
-                        if x_norm is not None and y_norm is not None:
-                            tx, ty = norm_to_screen_px(x_norm, y_norm, self.width, self.height, norm_crop)
-                            suggested_crop = _derive_zoom_crop_box_from_px(tx, ty, self.width, self.height)
-                            metadata["suggested_zoom_crop_box"] = suggested_crop
-                            crop_hint = f" with crop_box={list(suggested_crop)}"
-                        out_text += (
-                            f" | WARN: screen unchanged x{self._unchanged_streak} ({diff_pct:.2f}%) — "
-                            f"strongly recommend action='zoom'{crop_hint} around target or trying Tab/Escape."
-                        )
-                    else:
-                        out_text += (
-                            f" | WARN: screen unchanged ({diff_pct:.2f}%) — "
-                            "click may have missed, input not focused, or scroll reached limit."
-                        )
-                else:
-                    self._unchanged_streak = 0
-                    revisited = self._find_revisited_state(curr_thumb)
-                    self._record_screen_thumb(curr_thumb)
-                    self._last_screen_thumb = curr_thumb
-                    metadata["unchanged_streak"] = 0
-                    if revisited is not None:
-                        self._oscillation_count += 1
-                        metadata["loop_detected"] = True
-                        metadata["loop_steps_ago"] = revisited
-                        metadata["oscillation_count"] = self._oscillation_count
-                        if self._oscillation_count >= 2:
-                            out_text += (
-                                f" | WARN: oscillation loop detected x{self._oscillation_count} "
-                                f"(revisited state from {revisited} steps ago) — break the loop: "
-                                "try action='zoom', scroll, keyboard navigation (Tab/Escape), or a different control."
-                            )
-                        else:
-                            out_text += (
-                                f" | WARN: screen returned to state from {revisited} steps ago "
-                                "(possible loop) — verify progress or try a different UI action."
-                            )
-                    else:
-                        self._oscillation_count = 0
-                        metadata["loop_detected"] = False
-                        metadata["loop_steps_ago"] = None
-                        metadata["oscillation_count"] = 0
+                out_text = self._apply_screen_feedback(
+                    action=action,
+                    out_text=out_text,
+                    metadata=metadata,
+                    diff_pct=diff_pct,
+                    screen_changed=screen_changed,
+                    curr_thumb=curr_thumb,
+                    pointer_norm=pointer_norm,
+                )
             else:
                 if curr_thumb is not None:
                     self._record_screen_thumb(curr_thumb)
                     self._last_screen_thumb = curr_thumb
+                if pointer_norm is not None:
+                    self._last_pointer_norm = pointer_norm
                 metadata["screen_changed"] = None
                 metadata["settle_retried"] = False
                 metadata["unchanged_streak"] = self._unchanged_streak
                 metadata["loop_detected"] = False
                 metadata["loop_steps_ago"] = None
                 metadata["oscillation_count"] = self._oscillation_count
+                metadata["oscillation_loop_escalated"] = False
+                metadata["repeated_regions"] = []
+                metadata["no_progress_regions"] = _top_regions(self._no_progress_clusters)
 
             return ToolResult(
                 output=out_text,

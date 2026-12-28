@@ -29,7 +29,12 @@ def evaluate_checks(checks: dict[str, Verdict]) -> tuple[bool, list[str]]:
 def assert_compliant(checks: dict[str, Verdict]) -> None:
     ok, blockers = evaluate_checks(checks)
     assert ok, f"Blocked by NOT MET criteria: {', '.join(blockers)}"
+
+def verify_write(fetch, expect: dict[str, Any]) -> list[str]:
+    """Sau POST/gửi mail: đọc lại bằng fetch() rồi so từng trường; trả danh sách trường sai."""
+    got = fetch() or {}
+    return [k for k, v in expect.items() if str(got.get(k)) != str(v)]
 ```
 
-3. **Phân tách hành động & Idempotency:** Chỉ ghi/`POST` khi mọi tiêu chí `MET`, không trùng lịch và đủ trường; **cấm gửi trùng `POST`** (`g=0`) và luôn **xác nhận lại trạng thái sau khi ghi**.
-4. **Zero Side-Effects:** Kiểm đúng `recipient`/`in_reply_to` khi gửi mail; gọi `finish_task` kiểm `/app/output/`.
+3. **Phân tách hành động & Idempotency:** Chỉ ghi/`POST` khi mọi tiêu chí `MET`, không trùng lịch và đủ trường; **cấm gửi trùng `POST`** (`g=0`) và luôn **xác nhận lại sau khi ghi** bằng `verify_write` (rỗng = đúng; sai thì sửa, không báo PASS).
+4. **Zero Side-Effects:** Kiểm đúng `recipient`/`in_reply_to` khi gửi mail (`expect={"to":..., "in_reply_to":...}`); gọi `finish_task` kiểm `/app/output/`.

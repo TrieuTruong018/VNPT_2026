@@ -25,6 +25,9 @@ dev = [
 [tool.setuptools.packages.find]
 include = ["track2_harness*", "eval*"]
 
+[tool.setuptools.package-data]
+track2_harness = ["skills/*.md", "vendor/wheels/*.whl"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

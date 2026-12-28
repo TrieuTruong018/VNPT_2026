@@ -1,6 +1,6 @@
 # Skill: `excel_libreoffice` — Đọc/Ghi `.xlsx` & Tính Công Thức (LibreOffice)
 
-Offline (cấm `pip install`/`apt-get`): dùng `openpyxl` nếu có sẵn, không thì stdlib (`zipfile` + `xml.etree`).
+Offline: dùng `openpyxl` nếu có, không thì stdlib (`zipfile` + `xml.etree`).
 
 ```python
 import xml.etree.ElementTree as ET, zipfile
@@ -37,10 +37,10 @@ def read_xlsx_sheet(path: str, sheet_index: int = 1) -> list[list[str]]:
 ```
 
 ```bash
-# Tách bước ghi .xlsx; ép LibreOffice tính lại công thức & kiểm lỗi:
+# Ép tính lại công thức & kiểm lỗi MỌI sheet (csv thường chỉ xuất sheet đầu, hỏng tiếng Việt):
 libreoffice --headless --convert-to xlsx --outdir /tmp /app/output/result.xlsx
-libreoffice --headless --convert-to csv --outdir /tmp /tmp/result.xlsx
-grep -E "#(REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)" /tmp/result.csv || echo "NO_FORMULA_ERRORS"
+libreoffice --headless --convert-to 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,-1' --outdir /tmp /tmp/result.xlsx
+grep -E "#(REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)" /tmp/result-*.csv || echo "NO_FORMULA_ERRORS"
 ```
 
 1. Gom đọc nhiều sheet vào **1 script Python**; sửa **đúng ô, đúng sheet**; công thức dùng `,` và `.` (`=SUM(B2:B10)`).

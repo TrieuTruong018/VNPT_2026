@@ -176,8 +176,7 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     )
     parser = PageParser()
     parser.feed(sample_html)
-    assert parser.links == ["/orders?page=2"]
-    assert parser.forms == [("POST", "/orders/approve")]
+    assert parser.next_link == "/orders?page=2"
     assert parser.headers == [["ID", "Total"]]
     assert parser.rows == [["ORD-01", "100"], ["ORD-02", "200"]]
 
@@ -204,6 +203,49 @@ def test_web_cookie_erp_runtime_parser_and_crawl_unique():
     rows = crawl_unique("/orders?page={page}", key_col=0, max_pages=10)
     assert rows == [["ORD-01", "100"], ["ORD-02", "200"], ["ORD-03", "300"]]
     assert "/assets/app.js" in res.output and "nextOffset" in res.output
+
+
+def test_web_post_once_dedup_and_shown_total(tmp_path: pathlib.Path, monkeypatch):
+    text = SkillStore().load_skill("web_cookie_erp").output
+    real_open = open
+    ns: dict[str, object] = {
+        "open": lambda p, *a, **kw: io.StringIO("session=x") if p == "/app/.session" else real_open(p, *a, **kw)
+    }
+    exec(compile(_extract_python_blocks(text)[0], "web_cookie_erp.md", "exec"), ns)
+    post_once, shown_total = ns["post_once"], ns["shown_total"]
+
+    calls: list[tuple[str, bytes, str]] = []
+
+    class _Resp:
+        status = 200
+
+    def _fake_urlopen(req, timeout=0):
+        calls.append((req.full_url, req.data, req.get_method()))
+        return _Resp()
+
+    monkeypatch.setattr(ns["rq"], "urlopen", _fake_urlopen)
+    store = str(tmp_path / "posted.json")
+
+    assert post_once("/orders/approve", {"id": "1"}, store) == 200
+    assert post_once("/orders/approve", {"id": "1"}, store) == "SKIP_DUP"  # same POST never re-sent
+    assert post_once("/orders/approve", {"id": "2"}, store) == 200  # different payload is allowed
+    assert len(calls) == 2 and calls[0] == ("http://shop.local:8080/orders/approve", b"id=1", "POST")
+
+    # A failed POST (timeout/HTTP error) must NOT be recorded, so a verified retry is still possible
+    def _boom(req, timeout=0):
+        raise OSError("timeout")
+
+    monkeypatch.setattr(ns["rq"], "urlopen", _boom)
+    with pytest.raises(OSError):
+        post_once("/orders/approve", {"id": "3"}, store)
+    monkeypatch.setattr(ns["rq"], "urlopen", _fake_urlopen)
+    assert post_once("/orders/approve", {"id": "3"}, store) == 200
+
+    # UI total extraction used to reconcile with the number of crawled rows
+    assert shown_total("Hiển thị 1.234 kết quả") == 1234
+    assert shown_total("Found 57 results") == 57
+    assert shown_total("<p>Total: 12 records</p>") == 12
+    assert not shown_total("không có số liệu")  # None => caller must report KHONG_DU_DU_LIEU, never guess
 
 
 # 5. Excel OOXML multi-sheet + inlineStr + GUI + Policy runtime & content regression tests
@@ -316,6 +358,13 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     with pytest.raises(AssertionError, match="stamp=NOT MET"):
         assert_compliant({"date": "MET", "stamp": "NOT MET"})
 
+    # Post-write verification: empty list == exact match; mismatch/None never reported as PASS
+    verify_write = ns["verify_write"]
+    exp = {"to": "a@x.vn", "in_reply_to": "m1"}
+    assert verify_write(lambda: {"to": "a@x.vn", "in_reply_to": "m1"}, exp) == []
+    assert verify_write(lambda: {"to": "b@x.vn"}, exp) == ["to", "in_reply_to"]
+    assert verify_write(lambda: None, {"id": 1}) == ["id"]
+
 
 def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathlib.Path):
     # Verify web_cookie_erp checks total count parity & anti-hallucination
@@ -330,8 +379,10 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
     batch_extract_dir = ns["batch_extract_dir"]
     assert callable(batch_extract_dir)
 
-    (tmp_path / "note.txt").write_text("Quy chế kiểm kho 2026", encoding="utf-8")
-    docx_path = tmp_path / "report.docx"
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    (src / "note.txt").write_text("Quy chế kiểm kho 2026", encoding="utf-8")
+    docx_path = src / "report.docx"
     with zipfile.ZipFile(docx_path, "w") as zf:
         zf.writestr(
             "word/document.xml",
@@ -339,12 +390,15 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
             '<w:body><w:p><w:t>Hồ sơ dự thầu A</w:t></w:p></w:body></w:document>',
         )
 
-    extracted = batch_extract_dir(str(tmp_path))
+    extracted = batch_extract_dir(str(src), str(out))
     by_name = {pathlib.Path(r["path"]).name: r for r in extracted}
     assert "note.txt" in by_name and "Quy chế kiểm kho 2026" in by_name["note.txt"]["preview"]
     assert "report.docx" in by_name and "Hồ sơ dự thầu A" in by_name["report.docx"]["preview"]
     assert by_name["note.txt"]["needs_vision"] is False
     assert by_name["report.docx"]["needs_vision"] is False
+    # Full text is cached to disk so later steps can grep instead of re-reading sources
+    assert pathlib.Path(by_name["note.txt"]["txt"]).read_text(encoding="utf-8") == "Quy chế kiểm kho 2026"
+    assert "Hồ sơ dự thầu A" in pathlib.Path(by_name["report.docx"]["txt"]).read_text(encoding="utf-8")
 
 
 def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
@@ -386,6 +440,8 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     # Conditional deadline handling rule with output verification
     assert "sắp hết thời gian" in BASE_SYSTEM_PROMPT and "deadline" in BASE_SYSTEM_PROMPT
     assert "kiểm tra định dạng" in BASE_SYSTEM_PROMPT
+    assert "pdftoppm" in BASE_SYSTEM_PROMPT and "/tmp/solve.py" in BASE_SYSTEM_PROMPT
+    assert "TUYỆT ĐỐI KHÔNG `rm` file trong `/tmp`" in BASE_SYSTEM_PROMPT
     assert "policy.pdf" in prompt
     for name in EXPECTED_SKILLS:
         assert name in prompt

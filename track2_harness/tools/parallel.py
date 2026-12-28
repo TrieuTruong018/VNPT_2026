@@ -722,6 +722,23 @@ def _is_readonly_git(args: list[str]) -> bool:
     return subcmd is not None
 
 
+def _is_readonly_unzip(args: list[str]) -> bool:
+    """Allow `unzip` strictly for read-only listing (`-l` / `-Z`) or stdout pipe (`-p`)."""
+    has_ro_mode = False
+    for arg in args:
+        if arg == "--":
+            break
+        if arg in ("-d", "-o", "-n", "-u", "-f", "-j"):
+            return False
+        if arg.startswith("-") and arg != "-":
+            flags = arg[1:]
+            if any(ch in ("d", "o", "n", "u", "f", "j") for ch in flags):
+                return False
+            if any(ch in ("l", "p", "Z") for ch in flags):
+                has_ro_mode = True
+    return has_ro_mode
+
+
 _VALIDATED_READONLY_HANDLERS: dict[str, Callable[[list[str]], bool]] = {
     "sort": _is_readonly_sort,
     "tail": _is_readonly_tail,
@@ -732,6 +749,7 @@ _VALIDATED_READONLY_HANDLERS: dict[str, Callable[[list[str]], bool]] = {
     "sed": _is_readonly_sed,
     "curl": _is_readonly_curl,
     "pdftotext": _is_readonly_pdftotext,
+    "unzip": _is_readonly_unzip,
     "env": _is_readonly_env,
     "command": _is_readonly_command,
     "git": _is_readonly_git,
@@ -946,13 +964,32 @@ async def execute_tool_calls_batch(
                 )
                 continue
             img_key = make_inspect_image_key(item.arguments)
-            if img_key is not None and seen_image_keys is not None and img_key in turn_seen_keys:
+            is_redundant_auto_enhance = (
+                img_key is not None
+                and seen_image_keys is not None
+                and img_key[2] is None  # no crop_box
+                and img_key[3] == 0  # no rotate_deg
+                and img_key[4] == "auto"
+                and (img_key[0], img_key[1], None, 0, "none") in turn_seen_keys
+            )
+            if img_key is not None and seen_image_keys is not None and (
+                img_key in turn_seen_keys or is_redundant_auto_enhance
+            ):
                 dedup_image_calls += 1
-                prefilled[idx] = ToolResult(
-                    output=(
+                if is_redundant_auto_enhance:
+                    dedup_msg = (
+                        f"Dedup: ảnh toàn trang {img_key[0]} (page={img_key[1]}) đã xem trước đó; "
+                        "không tải lại toàn trang chỉ để đổi `enhance='auto'`. Hãy đọc lại `canonical_state` / `/tmp/work_notes.json`, "
+                        "hoặc truyền `crop_box` (phóng to vùng nhỏ) / `rotate_deg` / `enhance='red_stamp'` nếu cần soi chi tiết."
+                    )
+                else:
+                    dedup_msg = (
                         f"Dedup: ảnh {img_key[0]} (page={img_key[1]}) đã được xem trước đó với cùng thông số. "
-                        "Không tải lại để tiết kiệm token; hãy dùng dữ liệu đã ghi chú hoặc truyền `crop_box`/`rotate_deg`/`enhance` nếu cần phóng to chi tiết."
-                    ),
+                        "Không tải lại để tiết kiệm token; hãy đọc lại `canonical_state` / `/tmp/work_notes.json`, "
+                        "hoặc truyền `crop_box` (phóng to vùng cụ thể) / `rotate_deg` / `enhance='red_stamp'` nếu thực sự cần soi chi tiết."
+                    )
+                prefilled[idx] = ToolResult(
+                    output=dedup_msg,
                     is_error=False,
                     metadata={"dedup_inspect_image": True},
                 )

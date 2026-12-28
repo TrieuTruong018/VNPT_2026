@@ -101,6 +101,7 @@ def wrap_command(command: str, timeout_sec: int, output_path: str) -> str:
 cmd='{quoted}
 '
 export {_SHELL_ENV}
+[ -d /tmp/.vnpt_pylibs ] && export PYTHONPATH="/tmp/.vnpt_pylibs${{PYTHONPATH:+:$PYTHONPATH}}"
 [ -f /tmp/.curlrc ] || printf 'silent\\nshow-error\\n' 2>/dev/null >/tmp/.curlrc
 run() {{ timeout -k {KILL_GRACE_SEC} {timeout_sec} bash -c "$cmd" </dev/null 2>&1; }}
 {{ mkfifo "$pipe" && head -c 65536 /dev/zero >"$out" && exec 3<"$out"; }} 2>/dev/null || {{

@@ -1,33 +1,40 @@
-# Skill: `pdf_vietnamese_legacy` — Đọc PDF & Chuyển Bảng Mã Việt Cũ (TCVN3/CP1258/Hex)
+# Skill: `pdf_vietnamese_legacy` — PDF/DOCX/TXT & Mã Việt Cũ
 
-Thực tế có nhiều PDF chứa ảnh nhúng/scan: ưu tiên `pdftotext` trước, nếu rỗng hoặc thiếu nội dung ảnh thì chuyển ngay sang `inspect_image(path=..., page=P)`.
-
-```bash
-# 1) Đọc PDF text nhanh (giữ bố cục bảng bằng -layout)
-pdftotext -layout /app/files/policy.pdf /tmp/policy.txt
-wc -c /tmp/policy.txt  # Nếu < 50 byte => PDF scan ảnh -> gọi inspect_image(path=..., page=1)!
-```
+Đọc bản chép **`PageReader`** trước; chỉ `inspect_image(path, page=N)` cho trang scan `< 50` ký tự hoặc vùng rủi ro cao.
 
 ```python
-# 2) Chuyển mã TCVN3 / CP1258 / UTF-8 (+ hex_table nếu đề cấp bảng VNI/VISCII) về UTF-8 NFC
-import unicodedata
+import os, subprocess, unicodedata, xml.etree.ElementTree as ET, zipfile
 
 TCVN3_SRC = "µ¸¶·¹¨»¾¼½Æ©ÇÊÈÉË®ÌÐÎÏÑªÒÕÓÔÖ×ÝØÜÞßãáâä«åèæçé¬êíëìîïóñòô\xadõøö÷ùúýûüþ¡¢£¤¥¦§"
 TCVN3_DST = "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵĂÂÊÔƠƯĐ"
 TCVN3_MAP = str.maketrans(dict(zip(TCVN3_SRC, TCVN3_DST)))
 
 def decode_legacy(raw: bytes, encoding: str = "tcvn3", hex_table: dict[int, str] | None = None) -> str:
-    if hex_table:  # Ưu tiên bảng ánh xạ hex nếu đề bài cung cấp trực tiếp
-        return unicodedata.normalize("NFC", "".join(hex_table.get(b, chr(b)) for b in raw))
-    if encoding == "tcvn3":
-        return unicodedata.normalize("NFC", raw.decode("latin-1").translate(TCVN3_MAP))
-    if encoding in ("utf-8-sig", "utf-8", "cp1258"):
-        return unicodedata.normalize("NFC", raw.decode(encoding))
+    if hex_table: return unicodedata.normalize("NFC", "".join(hex_table.get(b, chr(b)) for b in raw))
+    if encoding == "tcvn3": return unicodedata.normalize("NFC", raw.decode("latin-1").translate(TCVN3_MAP))
+    if encoding in ("utf-8-sig", "utf-8", "cp1258"): return unicodedata.normalize("NFC", raw.decode(encoding))
     raise ValueError(f"Unsupported encoding: {encoding}")
+
+def batch_extract_dir(root: str, out: str = "/tmp/extract", timeout: int = 20) -> list[dict]:
+    rows = []
+    for dp, _, fns in os.walk(root):
+        for fn in sorted(fns):
+            p, ext = os.path.join(dp, fn), os.path.splitext(fn)[1].lower()
+            if ext not in (".pdf", ".docx", ".txt", ".csv", ".json", ".md"): continue
+            tp = os.path.join(out, os.path.relpath(p, root) + ".txt")
+            os.makedirs(os.path.dirname(tp), exist_ok=True)
+            txt, rc, err = "", 0, ""
+            try:
+                if ext == ".pdf":
+                    r = subprocess.run(["pdftotext", "-layout", p, "-"], capture_output=True, text=True, timeout=timeout)
+                    txt, rc = r.stdout or "", r.returncode
+                elif ext == ".docx":
+                    with zipfile.ZipFile(p) as z: txt = " ".join(ET.fromstring(z.read("word/document.xml")).itertext())
+                else: txt = open(p, encoding="utf-8-sig", errors="replace").read()
+                open(tp, "w", encoding="utf-8").write(txt)
+            except Exception as e: rc, err = -1, f"{type(e).__name__}: {e}"
+            rows.append({"path": p, "txt": tp, "rc": rc, "err": err, "chars": len(txt.strip()), "needs_vision": ext == ".pdf" and (rc != 0 or len(txt.strip()) < 50)})
+    return rows
 ```
 
-Lưu ý an toàn:
-1. Nhận diện nhanh: VNI-Windows có dấu số sau nguyên âm (`aù`, `oâ`, `ñ`); TCVN3 có ký tự lạ (`TiÕng ViÖt`); nếu đề kèm bảng mã hex/VISCII hãy nạp vào `hex_table` để chuyển chính xác 100%.
-2. Luôn chuẩn hóa **Unicode NFC** (`unicodedata.normalize("NFC", text)`) và in thử 5 dòng đầu để kiểm tra dấu tiếng Việt.
-3. Không sửa file nguồn gốc; ghi kết quả UTF-8 sạch vào `/app/output/`.
-4. Với PDF dài, dùng Python hoặc `grep -n -i` lọc từ `/tmp/*.txt` thay vì lặp lại `cat`/`head`/`tail` in toàn bộ ra stdout.
+Chuẩn hóa **NFC** (`tcvn3`/`cp1258`/`utf-8-sig`/`hex_table`); thử công thức PDF trên 1–2 mẫu nhỏ; `grep` từ `/tmp/extract/`.

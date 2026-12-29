@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import ast
-import io
 import pathlib
 import re
+import subprocess
+import sys
+import types
 import zipfile
 
 import pytest
@@ -33,7 +35,7 @@ def _extract_python_blocks(markdown: str) -> list[str]:
 
 
 # 1. Skill Loader tests
-def test_skill_store_lists_all_six_skills_and_rejects_traversal():
+def test_skill_store_lists_all_six_skills_and_rejects_traversal(tmp_path: pathlib.Path, monkeypatch):
     store = SkillStore()
     names = store.list_skills()
     assert names == EXPECTED_SKILLS
@@ -42,9 +44,38 @@ def test_skill_store_lists_all_six_skills_and_rejects_traversal():
     assert spec.name == "load_skill"
     assert spec.parameters["properties"]["name"]["enum"] == EXPECTED_SKILLS
 
-    for bad_name in ("../secret", "..\\secret", "sub/skill", r"sub\skill", "nonexistent_skill"):
+    for bad_name in ("", "   ", "README", "../secret", "..\\secret", "sub/skill", r"sub\skill", "nonexistent_skill"):
         res = store.load_skill(bad_name)
         assert res.is_error, f"Expected error for invalid skill name: {bad_name}"
+
+    # Symlink / resolved-path escape guard must block paths outside skills_dir
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir()
+    demo_file = skills_dir / "demo.md"
+    demo_file.write_text("# Demo", encoding="utf-8")
+    outside_file = tmp_path / "outside.md"
+    outside_file.write_text("# Secret", encoding="utf-8")
+    custom_store = SkillStore(skills_dir)
+
+    orig_resolve = pathlib.Path.resolve
+
+    def _escaped_resolve(self: pathlib.Path, *args, **kwargs):
+        if self == demo_file:
+            return orig_resolve(outside_file, *args, **kwargs)
+        return orig_resolve(self, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(pathlib.Path, "resolve", _escaped_resolve)
+        sym_res = custom_store.load_skill("demo")
+        assert sym_res.is_error and "Invalid skill path" in sym_res.output
+
+    # Read error (OSError) must return ToolResult(is_error=True) instead of crashing
+    def _boom(self, *args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(pathlib.Path, "read_text", _boom)
+    err_res = custom_store.load_skill("demo")
+    assert err_res.is_error and "Failed to read skill" in err_res.output
 
 
 # 2. Skill Quality & AST syntax tests
@@ -119,85 +150,99 @@ def test_pdf_vietnamese_legacy_runtime_decoders():
         decode_legacy(b"abc", encoding="unknown")
 
 
-# 4. Web Cookie ERP runtime regression tests (PageParser + crawl_unique)
-def test_web_cookie_erp_runtime_parser_and_crawl_unique():
+# 4. Web Cookie ERP runtime regression tests (webdoc + crawl_json + anti-404)
+def test_web_cookie_erp_webdoc_crawl_json_and_anti_404(monkeypatch):
     res = SkillStore().load_skill("web_cookie_erp")
     assert not res.is_error
-    assert "PageParser" in res.output and "crawl_unique" in res.output
-    assert "seen_ids" in res.output
+    assert "from webdoc import get, rows, send" in res.output
+    assert "404" in res.output and "401/403" in res.output
+    assert "/assets/app.js" in res.output and "nextOffset" in res.output
+    assert "KHONG_DU_DU_LIEU" in res.output and "g=0" in res.output and "in_reply_to" in res.output
+    assert "t.forms" in res.output and "/tmp/" in res.output and "inspect_image" in res.output
+    assert len(res.output) < 2200  # comfortably under 600 real tokens (~480-550 tok)
+
+    # Mock webdoc module for runtime execution of crawl_json
+    class _FakeResp:
+        def __init__(self, status: int, data):
+            self.status = status
+            self.json = data
+
+    pages = {
+        "/api/orders?offset=0&limit=2": _FakeResp(200, {"orders": [{"id": 1}, {"id": 2}], "nextOffset": 2, "total": 5}),
+        "/api/orders?offset=2&limit=2": _FakeResp(200, {"orders": [{"id": 3}, {"id": 4}], "nextOffset": 4, "total": 5}),
+        "/api/orders?offset=4&limit=2": _FakeResp(200, {"orders": [{"id": 5}], "nextOffset": None, "total": 5}),
+        "/api/missing?offset=0&limit=50": _FakeResp(404, None),
+        "/api/plain?offset=0&limit=50": _FakeResp(200, [{"a": 1}, {"a": 2}]),
+    }
+    calls: list[str] = []
+
+    def _fake_get(url: str):
+        calls.append(url)
+        return pages.get(url, _FakeResp(404, None))
+
+    fake_webdoc = types.SimpleNamespace(get=_fake_get, rows=lambda u: [], send=lambda *a, **kw: None)
+    monkeypatch.setitem(sys.modules, "webdoc", fake_webdoc)
 
     py_blocks = _extract_python_blocks(res.output)
     assert py_blocks
-    ns: dict[str, object] = {"open": lambda *a, **kw: io.StringIO("session=mock_cookie")}
+    ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "web_cookie_erp.md", "exec"), ns)
-    PageParser = ns["PageParser"]
-    crawl_unique = ns["crawl_unique"]
-    assert callable(PageParser) and callable(crawl_unique)
+    crawl_json = ns["crawl_json"]
+    assert callable(crawl_json)
 
-    sample_html = (
-        '<html><body>'
-        '<a href="/orders?page=2">Next</a>'
-        '<form method="post" action="/orders/approve"></form>'
-        '<table>'
-        '<tr><th>ID</th><th>Total</th></tr>'
-        '<tr><td>ORD-01</td><td>100</td></tr>'
-        '<tr><td>ORD-02</td><td>200</td></tr>'
-        '</table></body></html>'
-    )
-    parser = PageParser()
-    parser.feed(sample_html)
-    assert parser.links == ["/orders?page=2"]
-    assert parser.forms == [("POST", "/orders/approve")]
-    assert parser.rows == [["ID", "Total"], ["ORD-01", "100"], ["ORD-02", "200"]]
-
-    pages = {
-        "/orders?page=1": "<table><tr><td>ORD-01</td><td>100</td></tr><tr><td>ORD-02</td><td>200</td></tr></table>",
-        "/orders?page=2": "<table><tr><td>ORD-02</td><td>200</td></tr><tr><td>ORD-03</td><td>300</td></tr></table>",
-        "/orders?page=3": "<table><tr><td>ORD-01</td><td>100</td></tr></table>",
-    }
-    ns["get_html"] = lambda path: pages.get(path, "")
-    rows = crawl_unique("/orders?page={page}", key_col=0, max_pages=10)
-    assert rows == [["ORD-01", "100"], ["ORD-02", "200"], ["ORD-03", "300"]]
+    assert crawl_json("/api/orders", limit=2) == [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, {"id": 5}]
+    assert crawl_json("/api/plain") == [{"a": 1}, {"a": 2}]
+    # 404 URL MUST stop immediately after 1 call (zero repeated 404 loops)
+    calls.clear()
+    assert crawl_json("/api/missing") == []
+    assert calls == ["/api/missing?offset=0&limit=50"]
 
 
-# 5. Excel inlineStr + GUI + Policy runtime & content regression tests
-def test_excel_libreoffice_reads_inline_shared_and_numeric_cells(tmp_path: pathlib.Path):
+# 5. Excel (openpyxl offline + LibreOffice all-sheet UTF-8 CSV) + GUI + Policy runtime tests
+def test_excel_libreoffice_openpyxl_and_all_sheet_csv(tmp_path: pathlib.Path, monkeypatch):
     res = SkillStore().load_skill("excel_libreoffice")
     assert not res.is_error
-    assert "python3 -m pip install" not in res.output
+    assert "openpyxl" in res.output and "workbook_outline" in res.output
+    assert "StarCalc" in res.output and "/tmp/result-*.csv" in res.output
     assert "NAME\\?|N/A|NUM!|NULL!" in res.output
+    assert len(res.output) < 1600  # comfortably under 600 tokens
+
+    # Ensure openpyxl is importable (fallback to vendored offline wheels in track2_harness/vendor/wheels)
+    try:
+        import openpyxl  # type: ignore
+    except ImportError:
+        wheels_dir = pathlib.Path(__file__).resolve().parent.parent / "track2_harness" / "vendor" / "wheels"
+        unpacked = tmp_path / "pylibs"
+        unpacked.mkdir()
+        for whl in wheels_dir.glob("*.whl"):
+            with zipfile.ZipFile(whl) as zf:
+                zf.extractall(unpacked)
+        monkeypatch.syspath_prepend(str(unpacked))
+        import openpyxl  # type: ignore
+
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = "TongHop"
+    ws1.append(["Tên", "Số lượng"])
+    ws1.append(["Nguyễn Văn A", 42])
+    ws2 = wb.create_sheet("ChiTiet")
+    ws2.append(["Tab 2 OK"])
+    xlsx_path = tmp_path / "sample.xlsx"
+    wb.save(xlsx_path)
 
     py_blocks = _extract_python_blocks(res.output)
     assert py_blocks
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "excel_libreoffice.md", "exec"), ns)
-    read_xlsx_sheet1 = ns["read_xlsx_sheet1"]
-    assert callable(read_xlsx_sheet1)
-
-    xlsx_path = tmp_path / "sample.xlsx"
-    shared_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        "<si><t>Ca sáng</t></si>"
-        "</sst>"
-    )
-    sheet_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
-        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        "<sheetData><row r=\"1\">"
-        '<c r="A1" t="inlineStr"><is><t>Nguyễn Văn A</t></is></c>'
-        '<c r="B1" t="s"><v>0</v></c>'
-        '<c r="C1"><v>42</v></c>'
-        "</row></sheetData></worksheet>"
-    )
-    with zipfile.ZipFile(xlsx_path, "w") as zf:
-        zf.writestr("xl/sharedStrings.xml", shared_xml)
-        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
-
-    assert read_xlsx_sheet1(str(xlsx_path)) == [["Nguyễn Văn A", "Ca sáng", "42"]]
+    read_all_sheets = ns["read_all_sheets"]
+    assert callable(read_all_sheets)
+    sheets = read_all_sheets(str(xlsx_path))
+    assert sheets["TongHop"] == [["Tên", "Số lượng"], ["Nguyễn Văn A", 42]]
+    assert sheets["ChiTiet"] == [["Tab 2 OK"]]
 
 
-def test_gui_and_policy_skills_runtime_and_guardrails():
+def test_gui_handwriting_and_policy_skills_runtime_and_guardrails():
+    # gui_navigation.md is untouched (owned by Issue #39); verify existing guardrails still pass
     gui_text = SkillStore().load_skill("gui_navigation").output
     assert "crop_box" in gui_text and "pixel" in gui_text
     assert "WARN: screen unchanged" in gui_text
@@ -207,22 +252,123 @@ def test_gui_and_policy_skills_runtime_and_guardrails():
     assert "BẮT BUỘC" in gui_text and "bypass" in gui_text
     assert "gỡ khỏi bảng kết quả" in gui_text
     assert "xdotool type" in gui_text
+    assert "clear_and_type" in gui_text and "triple_click" in gui_text
     assert "<12K" in gui_text and "Working Memory" in gui_text
 
+    # handwriting_and_stamps.md: PageReader + supersede rule + reconcile_invoice_total runtime test
+    hw_text = SkillStore().load_skill("handwriting_and_stamps").output
+    assert "PageReader" in hw_text and "SỬA THÀNH" in hw_text and "HỦY" in hw_text
+    assert "pdftoppm" in hw_text and "red_stamp" in hw_text
+    hw_ns: dict[str, object] = {}
+    exec(compile(_extract_python_blocks(hw_text)[0], "handwriting_and_stamps.md", "exec"), hw_ns)
+    assert hw_ns["reconcile_invoice_total"]([(2, 10000), (3, 5000)], vat_rate=0.1) == 38500
+
+    # policy_compliance_audit.md: PinnedFacts + parse_date/is_after + per-record require_fields + ValueError under python -O + verify_write
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
     assert "RubricRefine" in policy_text and "Code-as-Auditor" in policy_text
-    assert "MET" in policy_text and "NOT MET" in policy_text
+    assert "PinnedFacts" in policy_text and "MET" in policy_text and "NOT MET" in policy_text
+    assert "KHONG_DU_DU_LIEU" in policy_text
+    assert "/tmp/facts.json" in policy_text and "SUSPICIOUSLY_EMPTY_JSON" in policy_text
     py_blocks = _extract_python_blocks(policy_text)
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "policy_compliance_audit.md", "exec"), ns)
+    parse_date = ns["parse_date"]
+    is_after = ns["is_after"]
+    require_fields = ns["require_fields"]
+    has_overlap = ns["has_overlap"]
     evaluate_checks = ns["evaluate_checks"]
     assert_compliant = ns["assert_compliant"]
+    verify_write = ns["verify_write"]
+
+    # Safe date normalization: None / empty / bad format must never raise TypeError
+    assert parse_date(None) is None and parse_date("") is None and parse_date("invalid") is None
+    assert str(parse_date("2026-05-10")) == "2026-05-10"
+    assert str(parse_date("10/05/2026")) == "2026-05-10"
+    assert str(parse_date("10-05-2026")) == "2026-05-10"
+    assert is_after(None, "2026-05-01") is False
+    assert is_after("2026-05-01", None) is False
+    assert is_after("2026-05-10", "2026-05-01") is True
+    assert is_after("01/05/2026", "2026-05-10") is False
+
+    assert require_fields([{"id": "1", "amount": "100"}], ["id", "amount"]) == (True, [])
+    assert require_fields(
+        [{"id": "R1", "amount": "100"}, {"id": "R2", "amount": ""}], ["id", "amount"]
+    ) == (False, [("R2", ["amount"])])
+    assert require_fields([{"id": "1"}], ["id", "discount"]) == (False, [("1", ["discount"])])
+    assert require_fields([], ["id"]) == (False, [("*", ["id"])])
+    assert has_overlap([("09:00", "10:00"), ("10:00", "11:00")]) is False
+    assert has_overlap([("09:00", "10:30"), ("10:00", "11:00")]) is True
     assert evaluate_checks({"date": "MET", "stamp": "MET"}) == (True, [])
     assert_compliant({"date": "MET", "stamp": "MET"})
     ok, blockers = evaluate_checks({"date": "MET", "stamp": "NOT MET"})
     assert ok is False and "stamp=NOT MET" in blockers
-    with pytest.raises(AssertionError, match="stamp=NOT MET"):
+    with pytest.raises(ValueError, match="stamp=NOT MET"):
         assert_compliant({"date": "MET", "stamp": "NOT MET"})
+
+    opt_check = subprocess.run(
+        [sys.executable, "-O", "-c", py_blocks[0] + '\nassert_compliant({"stamp": "NOT MET"})'],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert opt_check.returncode != 0 and "ValueError" in opt_check.stderr
+
+    exp = {"to": "a@x.vn", "in_reply_to": "m1"}
+    assert verify_write(lambda: {"to": "a@x.vn", "in_reply_to": "m1"}, exp) == []
+    assert verify_write(lambda: {"to": "b@x.vn"}, exp) == ["to", "in_reply_to"]
+    assert verify_write(lambda: None, {"id": 1}) == ["id"]
+    assert verify_write(lambda: {}, {"err": None}) == ["err"]
+    assert verify_write(lambda: {"err": None}, {"err": None}) == []
+
+
+def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathlib.Path, monkeypatch):
+    web_text = SkillStore().load_skill("web_cookie_erp").output
+    assert "khớp 100%" in web_text and "KHONG_DU_DU_LIEU" in web_text
+
+    pdf_text = SkillStore().load_skill("pdf_vietnamese_legacy").output
+    assert "PageReader" in pdf_text
+    py_blocks = _extract_python_blocks(pdf_text)
+    ns: dict[str, object] = {}
+    exec(compile(py_blocks[0], "pdf_vietnamese_legacy.md", "exec"), ns)
+    batch_extract_dir = ns["batch_extract_dir"]
+    assert callable(batch_extract_dir)
+
+    src, out = tmp_path / "src", tmp_path / "out"
+    (src / "a").mkdir(parents=True)
+    (src / "note.txt").write_text("Quy chế kiểm kho 2026", encoding="utf-8")
+    (src / "a" / "b.txt").write_text("File trong thu muc a", encoding="utf-8")
+    (src / "a__b.txt").write_text("File ten a__b o goc", encoding="utf-8")
+    (src / "hang.pdf").write_bytes(b"%PDF-1.4")
+    (src / "bad.pdf").write_bytes(b"%PDF-1.4")
+    docx_path = src / "report.docx"
+    with zipfile.ZipFile(docx_path, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:t>Hồ sơ dự thầu A</w:t></w:p></w:body></w:document>',
+        )
+
+    def _fake_pdf_run(cmd, capture_output=True, text=True, timeout=20):
+        if cmd[2].endswith("hang.pdf"):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="corrupt")
+
+    monkeypatch.setattr(ns["subprocess"], "run", _fake_pdf_run)
+
+    extracted = batch_extract_dir(str(src), str(out), timeout=5)
+    by_rel = {pathlib.Path(r["path"]).relative_to(src).as_posix(): r for r in extracted}
+    assert by_rel["note.txt"]["needs_vision"] is False and by_rel["note.txt"]["rc"] == 0
+    assert by_rel["report.docx"]["needs_vision"] is False
+    assert pathlib.Path(by_rel["note.txt"]["txt"]).read_text(encoding="utf-8") == "Quy chế kiểm kho 2026"
+    assert "Hồ sơ dự thầu A" in pathlib.Path(by_rel["report.docx"]["txt"]).read_text(encoding="utf-8")
+    # Zero collision between a/b.txt and a__b.txt
+    assert by_rel["a/b.txt"]["txt"] != by_rel["a__b.txt"]["txt"]
+    assert pathlib.Path(by_rel["a/b.txt"]["txt"]).read_text(encoding="utf-8") == "File trong thu muc a"
+    assert pathlib.Path(by_rel["a__b.txt"]["txt"]).read_text(encoding="utf-8") == "File ten a__b o goc"
+    # Timeout & non-zero returncode isolated per file
+    assert by_rel["hang.pdf"]["rc"] == -1 and "TimeoutExpired" in by_rel["hang.pdf"]["err"]
+    assert by_rel["hang.pdf"]["needs_vision"] is True
+    assert by_rel["bad.pdf"]["rc"] == 1 and by_rel["bad.pdf"]["needs_vision"] is True
 
 
 def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
@@ -242,12 +388,40 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "0..1000" in BASE_SYSTEM_PROMPT
     assert "load_skill" in BASE_SYSTEM_PROMPT
     assert "finish_task" in BASE_SYSTEM_PROMPT
-    # Round 2 offline guardrail: explicitly forbid pip install & apt-get
     assert "pip install" in BASE_SYSTEM_PROMPT and "apt-get" in BASE_SYSTEM_PROMPT
     assert "TUYỆT ĐỐI KHÔNG" in BASE_SYSTEM_PROMPT
-    # Round 2 GUI-only guardrail: mandatory gui_action, forbid curl/HTTP API/run_shell/DB bypass
+    # PR #36 alignment: webdoc, PageReader, PinnedFacts, workbook_outline, anti-404, supersede, early output
+    assert "from webdoc import get, rows, send" in BASE_SYSTEM_PROMPT
+    assert "404" in BASE_SYSTEM_PROMPT and "401/403" in BASE_SYSTEM_PROMPT
+    assert "PageReader" in BASE_SYSTEM_PROMPT and "PinnedFacts" in BASE_SYSTEM_PROMPT
+    assert "workbook_outline" in BASE_SYSTEM_PROMPT
+    assert "SỬA THÀNH" in BASE_SYSTEM_PROMPT and "HỦY" in BASE_SYSTEM_PROMPT
+    assert "Ghi sớm kết quả hợp lệ" in BASE_SYSTEM_PROMPT and "~20 bước" in BASE_SYSTEM_PROMPT
+    assert "1 script Python duy nhất" in BASE_SYSTEM_PROMPT
+    assert "/tmp/work_notes.json" in BASE_SYSTEM_PROMPT and "os.replace" in BASE_SYSTEM_PROMPT
+    assert "KHÔNG lưu Cookie" in BASE_SYSTEM_PROMPT
+    assert 'load_skill("web_cookie_erp")' in BASE_SYSTEM_PROMPT and "thực sự yêu cầu" in BASE_SYSTEM_PROMPT
+    assert ".docx" in BASE_SYSTEM_PROMPT and "word/media/" in BASE_SYSTEM_PROMPT
+    assert "KHONG_DU_DU_LIEU" in BASE_SYSTEM_PROMPT and "tự bịa" in BASE_SYSTEM_PROMPT
+    assert "hàm Python" in BASE_SYSTEM_PROMPT
+    assert "Tách riêng thao tác ghi/mutate" in BASE_SYSTEM_PROMPT
+    assert "g=0" in BASE_SYSTEM_PROMPT and "re-POST" in BASE_SYSTEM_PROMPT
+    assert "pdftoppm" in BASE_SYSTEM_PROMPT and "/tmp/solve.py" in BASE_SYSTEM_PROMPT
+    assert "libreoffice --headless" in BASE_SYSTEM_PROMPT and ".docx" in BASE_SYSTEM_PROMPT
+    assert "TUYỆT ĐỐI KHÔNG `rm` file trong `/tmp`" in BASE_SYSTEM_PROMPT
+    assert "load_skill('gui_navigation')" in BASE_SYSTEM_PROMPT
+    assert "không nạp chỉ vì môi trường có sẵn GUI" in BASE_SYSTEM_PROMPT
     assert "BẮT BUỘC" in BASE_SYSTEM_PROMPT and "bypass" in BASE_SYSTEM_PROMPT
     assert "gỡ khỏi bảng kết quả" in BASE_SYSTEM_PROMPT
+    assert "dừng lặp và đổi chiến lược" in BASE_SYSTEM_PROMPT
+    assert "sắp hết thời gian" in BASE_SYSTEM_PROMPT and "deadline" in BASE_SYSTEM_PROMPT
+    assert "kiểm tra định dạng" in BASE_SYSTEM_PROMPT
+    assert "policy_compliance_audit" in BASE_SYSTEM_PROMPT and "pdf_vietnamese_legacy" in BASE_SYSTEM_PROMPT
+    assert "excel_libreoffice" in BASE_SYSTEM_PROMPT and "handwriting_and_stamps" in BASE_SYSTEM_PROMPT
+    assert len(BASE_SYSTEM_PROMPT) < 3800, f"BASE_SYSTEM_PROMPT too long: {len(BASE_SYSTEM_PROMPT)}"
     assert "policy.pdf" in prompt
+    assert "Skills có thể nạp qua `load_skill`:" in prompt
     for name in EXPECTED_SKILLS:
-        assert name in prompt
+        assert f"- {name}:" in prompt
+    empty_prompt = build_initial_user_prompt("Đọc báo cáo", info, [])
+    assert "(none)" in empty_prompt

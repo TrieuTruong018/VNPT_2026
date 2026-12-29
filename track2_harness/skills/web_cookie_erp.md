@@ -1,53 +1,36 @@
-# Skill: `web_cookie_erp` — Cookie, HTML & Phân Trang (Stdlib)
+# Skill: `web_cookie_erp` — `webdoc` & Diệt `http_404`
 
-Container offline (không `requests`/`bs4`): dùng stdlib, cấm `pip install`/`apt-get`, không in HTML thô.
+Dùng **`webdoc`** (`/tmp/.vnpt_web`: tự gửi `Cookie`, KHÔNG cần `cat /app/.session`; tự phân trang `rows()`, xác nhận 2 bước & chống trùng `send()`).
 
 ```python
-from html.parser import HTMLParser
-from urllib import parse, request
+from webdoc import get, rows, send
 
-CK = open("/app/.session", encoding="utf-8").read().strip()
-BASE = "http://shop.local:8080"  # đổi mail.local / erp.local
+# 1) Gom đọc toàn bộ hộp thư/bảng + tải hết đính kèm xuống /tmp/ trong 1 script:
+# for r in rows("http://mail.local:8080/"):
+#     t = get(r["link"])
+#     for label, href in t.links.items():
+#         if any(href.lower().endswith(e) for e in (".pdf",".png",".jpg",".csv",".xlsx",".docx")):
+#             open(f"/tmp/{href.rsplit('/',1)[-1]}", "wb").write(get(href).body)
 
-def get_html(path):
-    req = request.Request(BASE + path, headers={"Cookie": CK})
-    with request.urlopen(req, timeout=15) as r:
-        return r.read().decode("utf-8", errors="replace")
-
-def post_form(path, data):
-    req = request.Request(BASE + path, data=parse.urlencode(data).encode(), method="POST",
-        headers={"Cookie": CK, "Content-Type": "application/x-www-form-urlencoded"})
-    with request.urlopen(req, timeout=15) as r: return r.status
-
-class PageParser(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.rows, self.links, self.forms, self._r, self._c = [], [], [], None, None
-    def handle_starttag(self, t, a):
-        d = dict(a)
-        if t == "a" and d.get("href"): self.links.append(d["href"])
-        elif t == "form": self.forms.append((d.get("method", "GET").upper(), d.get("action", "")))
-        elif t == "tr": self._r = []
-        elif t in ("td", "th") and self._r is not None: self._c = []
-    def handle_data(self, d):
-        if self._c is not None: self._c.append(d)
-    def handle_endtag(self, t):
-        if t in ("td", "th") and self._c is not None:
-            self._r.append(" ".join("".join(self._c).split())); self._c = None
-        elif t == "tr" and self._r: self.rows.append(self._r); self._r = None
-
-def crawl_unique(path_tpl, key_col=0, max_pages=50):
-    seen_ids, out = set(), []
-    for p in range(1, max_pages + 1):
-        pp, add = PageParser(), 0; pp.feed(get_html(path_tpl.format(page=p)))
-        for row in pp.rows:
-            if len(row) <= key_col or not row[key_col] or row[key_col] in seen_ids: continue
-            seen_ids.add(row[key_col]); out.append(row); add += 1
-        if not add: break
+def crawl_json(url: str, limit: int = 50, max_pages: int = 50) -> list[dict]:
+    out, off, seen, cur = [], 0, set(), url
+    for _ in range(max_pages):
+        q = cur if (cur != url or "offset=" in cur) else f"{url}{'&' if '?' in url else '?'}offset={off}&limit={limit}"
+        if q in seen: break
+        seen.add(q)
+        r = get(q)
+        if r.status == 404: break
+        d = r.json
+        if isinstance(d, list): return out + d
+        it = next((v for v in d.values() if isinstance(v, list)), []) if isinstance(d, dict) else []
+        if not it: break
+        out.extend(it)
+        nx = d.get("nextOffset"); mv = nx is not None and nx != off
+        off = nx if mv else off + len(it)
+        cur = d.get("next") or (url if (mv or d.get("hasMore") or len(out) < int(d.get("total") or 0)) else "")
+        if not cur: break
     return out
 ```
 
-1. **Không đoán URL:** đọc `pp.links`/`pp.forms` trước khi `GET`/`POST`.
-2. **Parse `<tr>` bằng `html.parser`:** cấm `re.findall` rời cột rồi `zip()`.
-3. **Phân trang:** dedup theo `seen_ids`, dừng khi hết ID mới.
-4. Lọc qua `/tmp/`; mail giữ `in_reply_to`, `to`/`cc`, `Re:`; read-only cấm `POST`.
+1. **Diệt lặp `http_404`:** URL `404` chỉ thử 1 lần; lấy link thật từ `t.links`, `t.forms`, `[API thật]`, hoặc `get(".../assets/app.js")`. `401/403` là lỗi `Cookie` (dùng `webdoc` đúng origin), không phải sai URL.
+2. **Ảnh từ web & Form ghi (`g=0`):** Lưu ảnh/PDF từ web xuống `/tmp/` (`get(url).body`) rồi mới gọi `inspect_image(path="/tmp/...")` (cấm truyền URL web vào `inspect_image`). Luôn đọc `t.forms` trước khi `send(url, data, method="POST")`; đảm bảo khớp 100% `total`, thiếu trả `KHONG_DU_DU_LIEU`; mail đúng `recipient`/`in_reply_to`.

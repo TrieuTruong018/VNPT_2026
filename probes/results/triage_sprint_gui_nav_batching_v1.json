@@ -1,0 +1,415 @@
+{
+  "ok": true,
+  "job_dir": "data/kit/jobs/sprint_gui_nav_batching_v1",
+  "job_name": "sprint_gui_nav_batching_v1",
+  "spike_gap_sec": 45.0,
+  "api_timeout_sec": 530.0,
+  "overall": {
+    "n_trials": 3,
+    "finished": 2,
+    "incomplete": 1,
+    "api_timeout_ge_530s": 0,
+    "group_a_flagged": 3,
+    "group_b_flagged": 2,
+    "avg_duration_sec": 363.1,
+    "p95_duration_sec": 486.8,
+    "avg_agent_steps": 35.7,
+    "total_tokens": 969711,
+    "compactions": 0,
+    "prompt_tokens": 955107,
+    "completion_tokens": 14604,
+    "budget_pct_150m": 0.65,
+    "avg_sec_per_step": 10.18,
+    "avg_prompt_tokens_per_step": 8926.2
+  },
+  "by_gui_mode": {
+    "none": {
+      "n_trials": 0,
+      "finished": 0,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 0,
+      "group_b_flagged": 0,
+      "avg_duration_sec": 0.0,
+      "p95_duration_sec": 0.0,
+      "avg_agent_steps": 0.0,
+      "total_tokens": 0,
+      "compactions": 0
+    },
+    "http": {
+      "n_trials": 1,
+      "finished": 1,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 1,
+      "group_b_flagged": 1,
+      "avg_duration_sec": 491.4,
+      "p95_duration_sec": 491.4,
+      "avg_agent_steps": 40.0,
+      "total_tokens": 394309,
+      "compactions": 0
+    },
+    "x11": {
+      "n_trials": 2,
+      "finished": 1,
+      "incomplete": 1,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 2,
+      "group_b_flagged": 1,
+      "avg_duration_sec": 299.0,
+      "p95_duration_sec": 430.6,
+      "avg_agent_steps": 33.5,
+      "total_tokens": 575402,
+      "compactions": 0
+    }
+  },
+  "by_domain": {
+    "d4": {
+      "n_trials": 2,
+      "finished": 1,
+      "incomplete": 1,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 2,
+      "group_b_flagged": 1,
+      "avg_duration_sec": 299.0,
+      "p95_duration_sec": 430.6,
+      "avg_agent_steps": 33.5,
+      "total_tokens": 575402,
+      "compactions": 0
+    },
+    "d6": {
+      "n_trials": 1,
+      "finished": 1,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 1,
+      "group_b_flagged": 1,
+      "avg_duration_sec": 491.4,
+      "p95_duration_sec": 491.4,
+      "avg_agent_steps": 40.0,
+      "total_tokens": 394309,
+      "compactions": 0
+    }
+  },
+  "stop_reason_counts": {
+    "finished": 2,
+    "RateLimitError": 1
+  },
+  "exception_counts": {
+    "RateLimitError": 1
+  },
+  "model_tier_totals": {
+    "v-flash": 0,
+    "v-swift": 18,
+    "v-pro": 89
+  },
+  "compaction_summary": {
+    "total_compactions": 0,
+    "total_flash_compactions": 0,
+    "total_prompt_drop_events": 0,
+    "trials_with_compaction": 0
+  },
+  "group_a_summary": {
+    "api_timeout_ge_530s": {
+      "count": 0,
+      "tasks": []
+    },
+    "agent_timeout": {
+      "count": 0,
+      "tasks": []
+    },
+    "soft_timeout_ge_530s": {
+      "count": 0,
+      "tasks": []
+    },
+    "step_spike_ge_45s": {
+      "count": 3,
+      "tasks": [
+        "d4.doi-chieu-nhap-kho.s0100",
+        "d4.xem-tim-hoa-don.s0103",
+        "d6.duyet-nghi-phep.s0102"
+      ]
+    },
+    "repeated_tool_loop": {
+      "count": 2,
+      "tasks": [
+        "d4.xem-tim-hoa-don.s0103",
+        "d6.duyet-nghi-phep.s0102"
+      ]
+    },
+    "duplicate_output": {
+      "count": 0,
+      "tasks": []
+    },
+    "curl_52": {
+      "count": 0,
+      "tasks": []
+    },
+    "http_404": {
+      "count": 0,
+      "tasks": []
+    },
+    "http_400_dy": {
+      "count": 0,
+      "tasks": []
+    },
+    "screen_unchanged": {
+      "count": 3,
+      "tasks": [
+        "d4.doi-chieu-nhap-kho.s0100",
+        "d4.xem-tim-hoa-don.s0103",
+        "d6.duyet-nghi-phep.s0102"
+      ]
+    },
+    "oscillation_loop": {
+      "count": 3,
+      "tasks": [
+        "d4.doi-chieu-nhap-kho.s0100",
+        "d4.xem-tim-hoa-don.s0103",
+        "d6.duyet-nghi-phep.s0102"
+      ]
+    }
+  },
+  "group_b_summary": {
+    "audit_false": {
+      "count": 2,
+      "tasks": [
+        "d4.doi-chieu-nhap-kho.s0100",
+        "d6.duyet-nghi-phep.s0102"
+      ]
+    },
+    "double_finish_task": {
+      "count": 0,
+      "tasks": []
+    },
+    "zero_post_mutation": {
+      "count": 0,
+      "tasks": []
+    },
+    "suspected_duplicate_post": {
+      "count": 0,
+      "tasks": []
+    },
+    "output_files_zero": {
+      "count": 1,
+      "tasks": [
+        "d4.doi-chieu-nhap-kho.s0100"
+      ]
+    }
+  },
+  "trials": [
+    {
+      "trial": "d4.doi-chieu-nhap-kho.s0100__PCNRSMP",
+      "task_name": "d4.doi-chieu-nhap-kho.s0100",
+      "domain": "d4",
+      "gui_mode": "x11",
+      "finished": true,
+      "stop_reason": "finished",
+      "exception_type": null,
+      "exception_message": "",
+      "reward": null,
+      "agent_duration_sec": 152.67,
+      "n_steps": 23,
+      "n_agent_steps": 21,
+      "prompt_tokens": 159890,
+      "completion_tokens": 3268,
+      "total_tokens": 163158,
+      "model_tier_counts": {
+        "v-flash": 0,
+        "v-swift": 4,
+        "v-pro": 17
+      },
+      "compaction_count": 0,
+      "flash_compactions": 0,
+      "prompt_drop_events": 0,
+      "pre_finish_audit_used": false,
+      "pre_commit_hold_used": false,
+      "finish_rejections": 0,
+      "max_step_gap_sec": 49.2,
+      "spike_gaps": [
+        {
+          "from_step": 21,
+          "to_step": 22,
+          "gap_sec": 49.2
+        }
+      ],
+      "max_tool_repeat_streak": 1,
+      "max_turn_repeat_streak": 1,
+      "max_tool_sig_count": 2,
+      "duplicate_output_count": 0,
+      "curl_52_count": 0,
+      "http_404_count": 0,
+      "http_400_dy_count": 0,
+      "screen_unchanged_count": 3,
+      "oscillation_loop_count": 1,
+      "double_finish_turns": [],
+      "executed_mutation_calls": 0,
+      "duplicate_post_targets": [],
+      "output_files_zero": true,
+      "group_a_flags": [
+        "step_spike_ge_45s",
+        "screen_unchanged",
+        "oscillation_loop"
+      ],
+      "group_b_flags": [
+        "audit_false",
+        "output_files_zero"
+      ],
+      "result_error": null,
+      "trajectory_error": null
+    },
+    {
+      "trial": "d4.xem-tim-hoa-don.s0103__6TMzYBg",
+      "task_name": "d4.xem-tim-hoa-don.s0103",
+      "domain": "d4",
+      "gui_mode": "x11",
+      "finished": false,
+      "stop_reason": "RateLimitError",
+      "exception_type": "RateLimitError",
+      "exception_message": "Error code: 429 - Rate limit exceeded",
+      "reward": null,
+      "agent_duration_sec": 445.25,
+      "n_steps": 48,
+      "n_agent_steps": 46,
+      "prompt_tokens": 407079,
+      "completion_tokens": 5165,
+      "total_tokens": 412244,
+      "model_tier_counts": {
+        "v-flash": 0,
+        "v-swift": 1,
+        "v-pro": 45
+      },
+      "compaction_count": 0,
+      "flash_compactions": 0,
+      "prompt_drop_events": 0,
+      "pre_finish_audit_used": false,
+      "pre_commit_hold_used": false,
+      "finish_rejections": 0,
+      "max_step_gap_sec": 54.24,
+      "spike_gaps": [
+        {
+          "from_step": 6,
+          "to_step": 7,
+          "gap_sec": 51.99
+        },
+        {
+          "from_step": 12,
+          "to_step": 13,
+          "gap_sec": 51.76
+        },
+        {
+          "from_step": 26,
+          "to_step": 27,
+          "gap_sec": 49.95
+        },
+        {
+          "from_step": 37,
+          "to_step": 38,
+          "gap_sec": 54.24
+        }
+      ],
+      "max_tool_repeat_streak": 3,
+      "max_turn_repeat_streak": 3,
+      "max_tool_sig_count": 7,
+      "duplicate_output_count": 0,
+      "curl_52_count": 0,
+      "http_404_count": 0,
+      "http_400_dy_count": 0,
+      "screen_unchanged_count": 2,
+      "oscillation_loop_count": 1,
+      "double_finish_turns": [],
+      "executed_mutation_calls": 0,
+      "duplicate_post_targets": [],
+      "output_files_zero": false,
+      "group_a_flags": [
+        "step_spike_ge_45s",
+        "repeated_tool_loop",
+        "screen_unchanged",
+        "oscillation_loop"
+      ],
+      "group_b_flags": [],
+      "result_error": null,
+      "trajectory_error": null
+    },
+    {
+      "trial": "d6.duyet-nghi-phep.s0102__X5J8ug8",
+      "task_name": "d6.duyet-nghi-phep.s0102",
+      "domain": "d6",
+      "gui_mode": "http",
+      "finished": true,
+      "stop_reason": "finished",
+      "exception_type": null,
+      "exception_message": "",
+      "reward": null,
+      "agent_duration_sec": 491.4,
+      "n_steps": 42,
+      "n_agent_steps": 40,
+      "prompt_tokens": 388138,
+      "completion_tokens": 6171,
+      "total_tokens": 394309,
+      "model_tier_counts": {
+        "v-flash": 0,
+        "v-swift": 13,
+        "v-pro": 27
+      },
+      "compaction_count": 0,
+      "flash_compactions": 0,
+      "prompt_drop_events": 0,
+      "pre_finish_audit_used": false,
+      "pre_commit_hold_used": false,
+      "finish_rejections": 0,
+      "max_step_gap_sec": 91.81,
+      "spike_gaps": [
+        {
+          "from_step": 12,
+          "to_step": 13,
+          "gap_sec": 51.34
+        },
+        {
+          "from_step": 18,
+          "to_step": 19,
+          "gap_sec": 91.81
+        },
+        {
+          "from_step": 21,
+          "to_step": 22,
+          "gap_sec": 58.11
+        },
+        {
+          "from_step": 23,
+          "to_step": 24,
+          "gap_sec": 51.49
+        },
+        {
+          "from_step": 34,
+          "to_step": 35,
+          "gap_sec": 52.55
+        }
+      ],
+      "max_tool_repeat_streak": 2,
+      "max_turn_repeat_streak": 2,
+      "max_tool_sig_count": 8,
+      "duplicate_output_count": 0,
+      "curl_52_count": 0,
+      "http_404_count": 0,
+      "http_400_dy_count": 0,
+      "screen_unchanged_count": 2,
+      "oscillation_loop_count": 1,
+      "double_finish_turns": [],
+      "executed_mutation_calls": 0,
+      "duplicate_post_targets": [],
+      "output_files_zero": false,
+      "group_a_flags": [
+        "step_spike_ge_45s",
+        "repeated_tool_loop",
+        "screen_unchanged",
+        "oscillation_loop"
+      ],
+      "group_b_flags": [
+        "audit_false"
+      ],
+      "result_error": null,
+      "trajectory_error": null
+    }
+  ]
+}

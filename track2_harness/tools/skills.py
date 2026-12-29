@@ -47,16 +47,23 @@ class SkillStore:
 
     def load_skill(self, name: str) -> ToolResult:
         safe_name = name.strip().removesuffix(".md")
-        if "/" in safe_name or "\\" in safe_name or ".." in safe_name:
+        if not safe_name or "/" in safe_name or "\\" in safe_name or ".." in safe_name:
             return ToolResult(output=f"Invalid skill name: {name!r}", is_error=True)
-        path = self.skills_dir / f"{safe_name}.md"
-        if not path.is_file():
-            avail = ", ".join(self.list_skills())
+        allowed = self.list_skills()
+        if safe_name not in allowed:
+            avail = ", ".join(allowed)
             return ToolResult(
                 output=f"Skill {safe_name!r} not found. Available: [{avail}]",
                 is_error=True,
             )
-        text = path.read_text(encoding="utf-8")
+        base_dir = self.skills_dir.resolve()
+        path = (self.skills_dir / f"{safe_name}.md").resolve()
+        if not path.is_relative_to(base_dir) or not path.is_file():
+            return ToolResult(output=f"Invalid skill path: {name!r}", is_error=True)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            return ToolResult(output=f"Failed to read skill {safe_name!r}: {exc}", is_error=True)
         return ToolResult(
             output=text,
             metadata={"skill": safe_name, "chars": len(text)},

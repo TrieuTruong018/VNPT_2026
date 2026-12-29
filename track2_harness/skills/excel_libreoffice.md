@@ -1,46 +1,25 @@
-# Skill: `excel_libreoffice` — Đọc/Ghi `.xlsx` & Tính Lại Công Thức Bằng LibreOffice
+# Skill: `excel_libreoffice` — `.xlsx` (`openpyxl` Offline) & LibreOffice
 
-Verifier chấm Excel qua **LibreOffice**. Container offline (cấm `pip install`/`apt-get`): chỉ dùng `openpyxl` nếu có sẵn, không thì dùng stdlib (`zipfile` + `xml.etree`), tránh làm hỏng công thức/sheet.
+Tận dụng **`workbook_outline`** đã chụp sẵn ở Turn 0 và **`openpyxl`** đóng sẵn offline tại `/tmp/.vnpt_pylibs` (tự bật `PYTHONPATH`, cấm `pip install`/`apt-get`).
 
 ```python
-# 1) Đọc nhanh bảng tính bằng Python stdlib (không cần openpyxl)
-import xml.etree.ElementTree as ET, zipfile
+import openpyxl
 
-def read_xlsx_sheet1(path: str) -> list[list[str]]:
-    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    with zipfile.ZipFile(path) as z:
-        shared = []
-        if "xl/sharedStrings.xml" in z.namelist():
-            root = ET.fromstring(z.read("xl/sharedStrings.xml"))
-            shared = ["".join(t.text or "" for t in si.findall(".//s:t", ns)) for si in root.findall("s:si", ns)]
-        sheet = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
-        rows = []
-        for row in sheet.findall(".//s:row", ns):
-            vals = []
-            for c in row.findall("s:c", ns):
-                t = c.attrib.get("t")
-                if t == "inlineStr":
-                    vals.append("".join(el.text or "" for el in c.findall(".//s:t", ns)))
-                else:
-                    v = c.find("s:v", ns)
-                    txt = v.text if v is not None else ""
-                    vals.append(shared[int(txt)] if t == "s" and txt else txt)
-            rows.append(vals)
-        return rows
+def read_all_sheets(path: str) -> dict[str, list[list]]:
+    """Đọc toàn bộ sheet trong 1 script (data_only=True để lấy giá trị đã tính)."""
+    wb = openpyxl.load_workbook(path, data_only=True)
+    try:
+        return {name: [list(r) for r in wb[name].iter_rows(values_only=True)] for name in wb.sheetnames}
+    finally:
+        wb.close()
 ```
 
 ```bash
-# 2) Ghi .xlsx offline: chỉ dùng openpyxl nếu có sẵn (`python3 -c "import openpyxl"`), không thì sửa XML bằng stdlib.
-# Ép LibreOffice tính lại công thức và kiểm lỗi:
+# Ép LibreOffice tính lại công thức & xuất CSV UTF-8 MỌI sheet (cấm dùng --convert-to csv thường):
 libreoffice --headless --convert-to xlsx --outdir /tmp /app/output/result.xlsx
-# --convert-to csv chỉ xuất sheet 1; nhiều sheet đọc /tmp/result.xlsx bằng openpyxl hoặc zipfile+xml.etree
-libreoffice --headless --convert-to csv --outdir /tmp /tmp/result.xlsx
-grep -E "#(REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)" /tmp/result.csv || echo "NO_FORMULA_ERRORS"
-# Sạch lỗi rồi mới cp /tmp/result.xlsx /app/output/result.xlsx
+libreoffice --headless --convert-to 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,-1' --outdir /tmp /tmp/result.xlsx
+grep -E "#(REF!|DIV/0!|VALUE!|NAME\?|N/A|NUM!|NULL!)" /tmp/result-*.csv || echo "NO_FORMULA_ERRORS"
 ```
 
-Lưu ý:
-1. Chỉ sửa **đúng ô, đúng sheet**; không xóa tiêu đề hay đổi tên sheet.
-2. Công thức chuẩn (dấu `,` ngăn đối số, `.` thập phân: `=SUM(B2:B10)`).
-3. Cần *cached value* thì luôn chạy `libreoffice --headless` kiểm sạch `#REF!/#VALUE!`.
-4. Kiểm đường dẫn `/app/output/` trước khi gọi `finish_task`.
+1. **Giữ nguyên cấu trúc nguồn:** Mở bằng `openpyxl.load_workbook(src)` (không tạo workbook mới làm mất sheet gốc/công thức gốc); ghi ô số đúng kiểu `int`/`float` (không ghi dạng chuỗi chữ `"123"`).
+2. **Công thức chuẩn & xác minh trước khi nộp:** Công thức dùng `,` và `.` (`=SUM(B2:B10)`); chạy lệnh LibreOffice kiểm sạch lỗi công thức trên **mọi sheet** `/tmp/result-*.csv` rồi mới `cp /tmp/result.xlsx /app/output/result.xlsx`.

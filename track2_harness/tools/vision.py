@@ -136,10 +136,17 @@ def _apply_rotation_and_enhance(
         out = ImageOps.autocontrast(out, cutoff=1)
         out = ImageEnhance.Sharpness(out).enhance(1.6)
     elif enhance == "red_stamp":
+        # Hue-aware crimson/vermilion stamp filter: excludes warm wood/beige/yellow paper
+        # (where G >> B) while keeping faded red seals vivid and preserving dark text ink.
         r, g, b = out.split()
         gb_max = ImageChops.lighter(g, b)
         red_excess = ImageChops.subtract(r, gb_max)
-        red_mask = red_excess.point(lambda v: 255 if v >= 18 else 0)
+        g_minus_b = ImageChops.subtract(g, b)
+        hue_red_score = ImageChops.subtract(red_excess, g_minus_b)
+        m_excess = red_excess.point(lambda v: 255 if v >= 25 else 0)
+        m_red = r.point(lambda v: 255 if v >= 80 else 0)
+        m_hue = hue_red_score.point(lambda v: 255 if v >= 15 else 0)
+        red_mask = ImageChops.darker(ImageChops.darker(m_excess, m_red), m_hue)
         dark_ink_mask = out.convert("L").point(lambda v: 255 if v < 140 else 0)
         white = Image.new("RGB", out.size, (255, 255, 255))
         faded = Image.blend(out, white, 0.70)
@@ -236,13 +243,17 @@ def _encode_image_with_orig_size(
     source_ref: str = "",
     rotate_deg: int = 0,
     enhance: EnhanceMode = "none",
-    prefer_jpeg_over_bytes: int = 650_000,
+    prefer_jpeg_over_bytes: int = 200_000,
+    jpeg_quality: int = 90,
 ) -> tuple[ImagePayload, tuple[int, int]]:
     """Open, EXIF-transpose, rotate, enhance, crop, and encode an image once."""
     if max_edge < 1:
         raise ValueError(f"max_edge must be >= 1, got {max_edge!r}")
     if zoom_scale <= 0:
         raise ValueError(f"zoom_scale must be > 0, got {zoom_scale!r}")
+    if isinstance(jpeg_quality, bool) or not (1 <= int(jpeg_quality) <= 95):
+        raise ValueError(f"jpeg_quality must be in 1..95, got {jpeg_quality!r}")
+    q = int(jpeg_quality)
 
     with Image.open(local_path) as raw:
         im = _load_rgb_image(raw)
@@ -273,7 +284,7 @@ def _encode_image_with_orig_size(
             # Avoid Pillow's optimize=True two-pass Huffman bug on high-entropy BytesIO streams.
             try:
                 jpg_buf = io.BytesIO()
-                im.save(jpg_buf, format="JPEG", quality=90, subsampling=0)
+                im.save(jpg_buf, format="JPEG", quality=q, subsampling=0)
                 jpg_bytes = jpg_buf.getvalue()
                 if len(jpg_bytes) <= len(out_bytes) * 0.8:
                     out_bytes = jpg_bytes
@@ -302,7 +313,8 @@ def encode_image_file(
     source_ref: str = "",
     rotate_deg: int = 0,
     enhance: EnhanceMode = "none",
-    prefer_jpeg_over_bytes: int = 650_000,
+    prefer_jpeg_over_bytes: int = 200_000,
+    jpeg_quality: int = 90,
 ) -> ImagePayload:
     """Pure host-side image loader/cropper/encoder returning an `ImagePayload`."""
     payload, _orig_size = _encode_image_with_orig_size(
@@ -314,6 +326,7 @@ def encode_image_file(
         rotate_deg=rotate_deg,
         enhance=enhance,
         prefer_jpeg_over_bytes=prefer_jpeg_over_bytes,
+        jpeg_quality=jpeg_quality,
     )
     return payload
 
@@ -321,9 +334,20 @@ def encode_image_file(
 class VisionTool:
     """Default `inspect_image` implementation satisfying `VisionToolProtocol`."""
 
-    def __init__(self, *, max_edge: int = 1600, zoom_scale: float = 2.0) -> None:
+    def __init__(
+        self,
+        *,
+        max_edge: int = 1600,
+        zoom_scale: float = 2.0,
+        prefer_jpeg_over_bytes: int = 200_000,
+        jpeg_quality: int = 90,
+    ) -> None:
+        if isinstance(jpeg_quality, bool) or not (1 <= int(jpeg_quality) <= 95):
+            raise ValueError(f"jpeg_quality must be in 1..95, got {jpeg_quality!r}")
         self.max_edge = max_edge
         self.zoom_scale = zoom_scale
+        self.prefer_jpeg_over_bytes = prefer_jpeg_over_bytes
+        self.jpeg_quality = int(jpeg_quality)
 
     async def inspect_image(
         self,
@@ -389,7 +413,14 @@ class VisionTool:
                     f"pdftoppm -png -r 150 -f {page_num} -l {page_num} -singlefile "
                     f"{shlex.quote(path)} {shlex.quote(tmp_prefix)}"
                 )
-                res = await env.exec(cmd, timeout_sec=30)
+                try:
+                    res = await env.exec(cmd, timeout_sec=30)
+                except BaseException:
+                    try:
+                        await env.exec(f"rm -f {shlex.quote(f'{tmp_prefix}.png')}", timeout_sec=10)
+                    except Exception:
+                        pass
+                    raise
                 if res.exit_code != 0:
                     err_detail = (res.stderr or res.stdout or "").strip()
                     if _is_missing_pdftoppm(res.exit_code, err_detail):
@@ -413,13 +444,18 @@ class VisionTool:
                             return ToolResult(
                                 output=(
                                     f"pdftoppm is missing in container; cannot render PDF page {page_num} of {path}. "
-                                    f"Fallback: extract text with pdftotext/pypdf or install poppler-utils. "
+                                    f"Fallback: extract text with pdftotext/pypdf or inspect rendered image files (offline container). "
                                     f"Detail: {err_detail}.{extra}"
                                 ).strip(),
                                 is_error=True,
                                 metadata={"error_type": "missing_pdftoppm", "path": path, "page": page_num},
                             )
                     else:
+                        # Clean up any partial PNG left by a failed pdftoppm invocation (Round 2 tmp hygiene).
+                        try:
+                            await env.exec(f"rm -f {shlex.quote(f'{tmp_prefix}.png')}", timeout_sec=10)
+                        except Exception:
+                            pass
                         return ToolResult(
                             output=f"Failed to render PDF page {page_num} of {path}: {err_detail}",
                             is_error=True,
@@ -456,6 +492,8 @@ class VisionTool:
                     source_ref=source_ref,
                     rotate_deg=rotate_deg,
                     enhance=enhance,
+                    prefer_jpeg_over_bytes=self.prefer_jpeg_over_bytes,
+                    jpeg_quality=self.jpeg_quality,
                 )
             except (FileNotFoundError, UnidentifiedImageError, OSError, ValueError) as exc:
                 return ToolResult(

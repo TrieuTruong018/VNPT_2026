@@ -90,7 +90,7 @@ def test_all_actions_0_1000_http_and_x11_with_crop_and_clamp():
         "type": "scroll",
         "x": 640,
         "y": 360,
-        "dy": 100,
+        "dy": 10,
     }
     assert build_http_action_payload("scroll", width=1280, height=720, direction="up", amount=0) == {
         "type": "scroll",
@@ -340,8 +340,9 @@ async def test_gui_mutating_actions_auto_capture_screenshot(
     assert not res.is_error
     assert len(res.images) == 1
     assert res.metadata["screenshot_captured"] is True
-    assert len(mock_env.commands) == 2
+    assert len(mock_env.commands) == 3
     assert "screenshot" in mock_env.commands[1][0] or "import -window root" in mock_env.commands[1][0]
+    assert mock_env.commands[2][0] == "rm -f /tmp/_shot.png"
     _assert_no_raw_base64(res.output)
     _assert_no_raw_base64(res.metadata)
 
@@ -1031,3 +1032,1762 @@ async def test_gui_concurrent_calls_are_serialized_and_keep_own_screenshots(tmp_
     p2 = _decode_image_payload(r2.images[0].base64_data).getpixel((640, 360))
     assert p1[0] > 200 and p1[2] < 60  # red
     assert p2[2] > 200 and p2[0] < 60  # blue
+
+
+def test_vision_red_stamp_excludes_warm_wood_background_and_keeps_red_seal(tmp_path: pathlib.Path):
+    from PIL import ImageDraw
+
+    stamp_path = tmp_path / "warm_wood_receipt.png"
+    im = Image.new("RGB", (240, 200), (195, 165, 120))  # warm wood/beige (R-G=30, G-B=45)
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((10, 10, 50, 50), fill=(230, 180, 60))  # yellow/orange highlight
+    draw.rectangle((10, 100, 50, 140), fill=(60, 60, 60))  # dark gray ink
+    draw.ellipse((110, 60, 190, 140), fill=(180, 120, 120))  # faint red stamp
+    im.save(stamp_path)
+
+    payload = encode_image_file(stamp_path, enhance="red_stamp")
+    decoded = _decode_image_payload(payload.base64_data)
+
+    wood_px = decoded.getpixel((220, 180))
+    yellow_px = decoded.getpixel((30, 30))
+    ink_px = decoded.getpixel((30, 120))
+    stamp_px = decoded.getpixel((150, 100))
+
+    assert stamp_px[0] > 200 and stamp_px[1] < 60 and stamp_px[2] < 60  # vivid red stamp
+    assert max(ink_px) <= 80  # dark text ink preserved
+    assert min(wood_px) > 180 and (wood_px[0] - wood_px[1]) < 40  # warm wood faded, not red
+    assert min(yellow_px) > 180 and (yellow_px[0] - yellow_px[1]) < 40  # yellow faded, not red
+
+
+def test_vision_default_smart_jpeg_threshold_200k_compresses_noisy_receipt_keeps_clean_png(
+    tmp_path: pathlib.Path,
+):
+    import os
+
+    tool = VisionTool()
+    assert tool.prefer_jpeg_over_bytes == 200_000
+
+    clean_path = tmp_path / "clean_doc.png"
+    Image.new("RGB", (800, 600), (255, 255, 255)).save(clean_path, format="PNG")
+    clean_payload = encode_image_file(clean_path)
+    assert clean_payload.media_type == "image/png"
+
+    noisy_path = tmp_path / "noisy_receipt.png"
+    Image.frombytes("RGB", (350, 350), os.urandom(350 * 350 * 3)).save(noisy_path, format="PNG")
+    assert noisy_path.stat().st_size > 200_000
+    noisy_payload = encode_image_file(noisy_path)
+    assert noisy_payload.media_type == "image/jpeg"
+    assert _decode_image_payload(noisy_payload.base64_data).size == (350, 350)
+
+
+def test_x11_key_alias_normalization_and_scroll_clamp():
+    cases = {
+        "Enter": "Return",
+        "Esc": "Escape",
+        "Backspace": "BackSpace",
+        "PgDn": "Page_Down",
+        "PageUp": "Page_Up",
+        "Space": "space",
+        "Ctrl+A": "ctrl+a",
+        "Control+Shift+S": "ctrl+shift+s",
+        "ArrowDown": "Down",
+        "Tab": "Tab",
+        "Return": "Return",
+    }
+    for raw_key, expected in cases.items():
+        cmd = build_x11_command("key", key=raw_key)
+        assert cmd.endswith(f"key --clearmodifiers {expected}"), (raw_key, cmd)
+
+    assert "click --repeat 50 5" in build_x11_command("scroll", direction="down", amount=500)
+    assert "click --repeat 1 5" in build_x11_command("scroll", direction="down", amount=0)
+
+
+@pytest.mark.parametrize("mode,size", [("http", (1280, 720)), ("x11", (1280, 800))])
+async def test_gui_screen_diff_detects_small_checkbox_and_ignores_blinking_caret(
+    mock_env,
+    tmp_path: pathlib.Path,
+    mode: str,
+    size: tuple[int, int],
+):
+    from PIL import ImageDraw
+
+    base = Image.new("RGB", size, (245, 245, 245))
+    draw = ImageDraw.Draw(base)
+    draw.rectangle((40, 40, size[0] - 40, 120), fill=(30, 60, 110))
+    draw.rectangle((100, 200, 500, 232), outline=(100, 100, 100), fill=(255, 255, 255))
+    draw.rectangle((100, 260, 118, 278), outline=(80, 80, 80), fill=(255, 255, 255))
+
+    caret = base.copy()
+    ImageDraw.Draw(caret).rectangle((108, 207, 109, 225), fill=(0, 0, 0))
+
+    checked = base.copy()
+    ImageDraw.Draw(checked).rectangle((103, 263, 115, 275), fill=(20, 120, 220))
+
+    base_path = tmp_path / f"{mode}_base.png"
+    caret_path = tmp_path / f"{mode}_caret.png"
+    checked_path = tmp_path / f"{mode}_checked.png"
+    base.save(base_path)
+    caret.save(caret_path)
+    checked.save(checked_path)
+
+    tool = UnifiedGuiTool(mode=mode, settle_retry_delay_sec=0.0)  # type: ignore[arg-type]
+    assert tool.unchanged_threshold_pct == 0.045
+
+    mock_env.files["/tmp/_shot.png"] = base_path
+    s0 = await tool.act(mock_env, "screenshot")
+    assert not s0.is_error
+
+    # Blinking caret must stay below threshold (ignored as unchanged)
+    mock_env.files["/tmp/_shot.png"] = caret_path
+    r_caret = await tool.act(mock_env, "click", x_norm=100, y_norm=100)
+    assert r_caret.metadata["screen_changed"] is False
+
+    # Small 18x18 checkbox toggle must be detected as screen_changed=True (no false WARN)
+    mock_env.files["/tmp/_shot.png"] = checked_path
+    r_chk = await tool.act(mock_env, "click", x_norm=85, y_norm=350)
+    assert r_chk.metadata["screen_changed"] is True
+    assert "WARN:" not in r_chk.output
+
+
+async def test_gui_long_list_scroll_and_x11_http_grounding_precision(mock_env, tmp_path: pathlib.Path):
+    from track2_harness.protocols import norm_to_screen_px
+
+    # Dense 0..1000 rounding accuracy check on both canonical desktop resolutions
+    for width, height in ((1280, 720), (1280, 800)):
+        max_err = 0.0
+        for xn in range(0, 1001, 25):
+            px, _ = norm_to_screen_px(xn, 500, width, height)
+            true_x = (xn / 1000.0) * (width - 1)
+            max_err = max(max_err, abs(px - true_x))
+        for yn in range(0, 1001, 25):
+            _, py = norm_to_screen_px(500, yn, width, height)
+            true_y = (yn / 1000.0) * (height - 1)
+            max_err = max(max_err, abs(py - true_y))
+        assert max_err <= 1.0
+
+    # Simulate multi-step scroll + Vietnamese typing + click sequence on both modes
+    for mode, size in (("x11", (1280, 800)), ("http", (1280, 720))):
+        shot_a = tmp_path / f"seq_{mode}_a.png"
+        shot_b = tmp_path / f"seq_{mode}_b.png"
+        Image.new("RGB", size, (240, 240, 240)).save(shot_a)
+        Image.new("RGB", size, (210, 225, 245)).save(shot_b)
+
+        tool = UnifiedGuiTool(mode=mode, settle_retry_delay_sec=0.0)  # type: ignore[arg-type]
+        mock_env.files["/tmp/_shot.png"] = shot_a
+        assert not (await tool.act(mock_env, "screenshot")).is_error
+
+        mock_env.files["/tmp/_shot.png"] = shot_b
+        r_scroll = await tool.act(mock_env, "scroll", x_norm=500, y_norm=500, direction="down", amount=6)
+        assert not r_scroll.is_error and r_scroll.metadata["screen_changed"] is True
+
+        r_type = await tool.act(mock_env, "type_text", text="Nguyễn Thu Trang — 1.250.000 đ")
+        assert not r_type.is_error
+
+        r_key = await tool.act(mock_env, "key", key="Enter")
+        assert not r_key.is_error
+
+        r_click = await tool.act(mock_env, "click", x_norm=500, y_norm=500)
+        assert not r_click.is_error
+
+
+def test_http_scroll_dy_clamped_to_minus10_plus10():
+    # d6.duyet-nghi-phep.s0102 returned HTTP 400 when |dy| > 10
+    assert build_http_action_payload("scroll", width=1280, height=720, direction="down", amount=25)["dy"] == 10
+    assert build_http_action_payload("scroll", width=1280, height=720, direction="up", amount=25)["dy"] == -10
+    assert build_http_action_payload("scroll", width=1280, height=720, direction="down", amount=0)["dy"] == 1
+    assert build_http_action_payload("scroll", width=1280, height=720, direction="up", amount=0)["dy"] == -1
+    assert build_http_action_payload("scroll", width=1280, height=720, direction="down", amount=7)["dy"] == 7
+
+
+def test_http_key_alias_normalization():
+    cases = {
+        "Enter": ["Return"],
+        "Esc": ["Escape"],
+        "Backspace": ["BackSpace"],
+        "PgDn": ["Page_Down"],
+        "PageUp": ["Page_Up"],
+        "Space": ["space"],
+        "Ctrl+A": ["ctrl", "a"],
+        "Control+Shift+S": ["ctrl", "shift", "s"],
+        "ArrowDown": ["Down"],
+        "Tab": ["Tab"],
+        "Return": ["Return"],
+        "+": ["Return"],
+    }
+    for raw_key, expected in cases.items():
+        assert build_http_action_payload("key", key=raw_key) == {"type": "key", "keys": expected}
+
+
+def test_gui_action_spec_forbids_shell_escape_and_lists_new_actions():
+    from track2_harness.tools.gui import GUI_ACTION_SPEC
+
+    actions = GUI_ACTION_SPEC.parameters["properties"]["action"]["enum"]
+    assert "triple_click" in actions
+    assert "clear_and_type" in actions
+    desc = GUI_ACTION_SPEC.description
+    assert "run_shell" in desc
+    assert "xdotool" in desc
+    assert "gui.local:8000" in desc
+    assert "clear_and_type" in desc
+    assert "1..10" in desc
+
+
+async def test_gui_triple_click_x11_and_http(mock_env, tmp_path: pathlib.Path):
+    from track2_harness.tools.gui import build_http_action_sequence
+
+    # X11 triple_click
+    x11_cmd = build_x11_command("triple_click", width=1280, height=800, x_norm=500, y_norm=250)
+    assert "xdotool mousemove 640 200 click --repeat 3 --delay 40 1" in x11_cmd
+    with pytest.raises(ValueError, match="triple_click requires"):
+        build_x11_command("triple_click", x_norm=500)
+
+    # HTTP triple_click maps to click + ctrl+a
+    seq = build_http_action_sequence("triple_click", width=1280, height=720, x_norm=500, y_norm=500)
+    assert seq == [
+        {"type": "click", "x": 640, "y": 360},
+        {"type": "key", "keys": ["ctrl", "a"]},
+    ]
+    with pytest.raises(ValueError, match="triple_click requires"):
+        build_http_action_sequence("triple_click", y_norm=500)
+
+    # End-to-end act() on both modes
+    shot_x11 = tmp_path / "tc_x11.png"
+    shot_http = tmp_path / "tc_http.png"
+    Image.new("RGB", (1280, 800), (240, 240, 240)).save(shot_x11)
+    Image.new("RGB", (1280, 720), (240, 240, 240)).save(shot_http)
+
+    mock_env.files["/tmp/_shot.png"] = shot_x11
+    res_x11 = await UnifiedGuiTool(mode="x11").act(mock_env, "triple_click", x_norm=500, y_norm=250)
+    assert not res_x11.is_error and len(res_x11.images) == 1
+
+    mock_env.files["/tmp/_shot.png"] = shot_http
+    mock_env.when("/v1/action", ExecResult(stdout='{"ok":true}\n__HTTP_STATUS__:200\n', stderr="", exit_code=0))
+    res_http = await UnifiedGuiTool(mode="http").act(mock_env, "triple_click", x_norm=500, y_norm=500)
+    assert not res_http.is_error and len(res_http.images) == 1
+    assert res_http.metadata["payloads"] == seq
+
+
+async def test_gui_clear_and_type_atomic_vietnamese_uppercase_x11_and_http(mock_env, tmp_path: pathlib.Path):
+    import os
+    import shutil
+    import stat
+    import subprocess
+
+    from track2_harness.tools.gui import build_http_action_sequence
+
+    sample_upper = "NHÀ THUỐC TÂN SA"
+
+    # HTTP sequence: click -> ctrl+a -> BackSpace -> type (preserving exact uppercase Vietnamese)
+    http_seq = build_http_action_sequence(
+        "clear_and_type",
+        width=1280,
+        height=720,
+        x_norm=250,
+        y_norm=500,
+        text=sample_upper,
+    )
+    assert http_seq == [
+        {"type": "click", "x": 320, "y": 360},
+        {"type": "key", "keys": ["ctrl", "a"]},
+        {"type": "key", "keys": ["BackSpace"]},
+        {"type": "type", "text": sample_upper},
+    ]
+
+    # Clear-only HTTP (empty text omits trailing type)
+    clear_only_http = build_http_action_sequence("clear_and_type", text="")
+    assert clear_only_http == [
+        {"type": "key", "keys": ["ctrl", "a"]},
+        {"type": "key", "keys": ["BackSpace"]},
+    ]
+
+    # X11 command runs atomically: triple_click -> BackSpace -> ctrl+a -> BackSpace -> UTF-8 clipboard paste
+    x11_cmd = build_x11_command(
+        "clear_and_type",
+        width=1280,
+        height=800,
+        x_norm=500,
+        y_norm=400,
+        text=sample_upper,
+    )
+    assert "click --repeat 3 --delay 40 1" in x11_cmd
+    assert "BackSpace" in x11_cmd
+    assert "ctrl+a" in x11_cmd
+    assert "LC_ALL=C.UTF-8" in x11_cmd
+    assert sample_upper in x11_cmd
+
+    clear_only_x11 = build_x11_command("clear_and_type", text="")
+    assert "xclip" not in clear_only_x11
+    assert "ctrl+a" in clear_only_x11 and "BackSpace" in clear_only_x11
+
+    if shutil.which("sh") is not None:
+        bin_dir = tmp_path / "cat_bin"
+        bin_dir.mkdir()
+        log_file = tmp_path / "cat_log.txt"
+        clip_file = tmp_path / "cat_clip.txt"
+
+        def _stub(name: str, body: str) -> None:
+            p = bin_dir / name
+            p.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            p.chmod(p.stat().st_mode | stat.S_IXUSR)
+
+        _stub("xclip", f"cat > '{clip_file}'; exit 0")
+        _stub("xdotool", f"echo \"$*\" >> '{log_file}'; exit 0")
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+        run = subprocess.run(["sh", "-c", x11_cmd], env=env, capture_output=True, text=True, check=False)
+        assert run.returncode == 0
+        assert clip_file.read_text(encoding="utf-8") == sample_upper
+        log_text = log_file.read_text(encoding="utf-8")
+        assert "click --repeat 3 --delay 40 1" in log_text
+        assert "ctrl+a" in log_text
+        assert "ctrl+v" in log_text
+
+    # End-to-end HTTP act() stops on first error in multi-step clear_and_type
+    shot = tmp_path / "cat_http.png"
+    Image.new("RGB", (1280, 720), (240, 240, 240)).save(shot)
+    mock_env.files["/tmp/_shot.png"] = shot
+    call_count = 0
+
+    def _fail_second(_cmd: str) -> ExecResult:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            return ExecResult(stdout='{"error":"bad key"}\n__HTTP_STATUS__:400\n', stderr="", exit_code=0)
+        return ExecResult(stdout='{"ok":true}\n__HTTP_STATUS__:200\n', stderr="", exit_code=0)
+
+    mock_env.when("/v1/action", _fail_second)
+    tool = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0.01)
+    fail_res = await tool.act(mock_env, "clear_and_type", x_norm=250, y_norm=500, text=sample_upper)
+    assert fail_res.is_error
+    assert call_count == 2  # aborted before BackSpace and type
+    assert fail_res.metadata["http_status"] == 400
+
+
+async def test_gui_soft_json_error_and_timeout_skip_settle_retry(mock_env, tmp_path: pathlib.Path):
+    shot = tmp_path / "soft_err.png"
+    Image.new("RGB", (1280, 720), (240, 240, 240)).save(shot)
+    mock_env.files["/tmp/_shot.png"] = shot
+
+    tool = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0.01)
+    assert not (await tool.act(mock_env, "screenshot")).is_error
+
+    # HTTP 200 with {"ok": false} must be treated as error and skip settle retry
+    mock_env.handlers.clear()
+    mock_env.when("/v1/action", ExecResult(stdout='{"ok":false,"error":"blocked"}\n__HTTP_STATUS__:200\n', stderr="", exit_code=0))
+    r_soft = await tool.act(mock_env, "click", x_norm=500, y_norm=500)
+    assert r_soft.is_error
+    assert r_soft.metadata.get("settle_retried") is False
+
+    # Timed-out command must also be treated as error and skip settle retry
+    mock_env.handlers.clear()
+    mock_env.when("/v1/action", ExecResult(stdout="", stderr="timed out", exit_code=0, timed_out=True))
+    r_to = await tool.act(mock_env, "click", x_norm=500, y_norm=500)
+    assert r_to.is_error
+    assert r_to.metadata.get("settle_retried") is False
+
+
+async def test_gui_repeated_miss_suggests_zoom_crop_box(mock_env, tmp_path: pathlib.Path):
+    shot = tmp_path / "same.png"
+    Image.new("RGB", (1280, 800), (240, 240, 240)).save(shot)
+    mock_env.files["/tmp/_shot.png"] = shot
+
+    tool = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0.0)
+    assert not (await tool.act(mock_env, "screenshot")).is_error
+    await tool.act(mock_env, "click", x_norm=500, y_norm=500)
+    r2 = await tool.act(mock_env, "click", x_norm=500, y_norm=500)
+    assert r2.metadata["unchanged_streak"] == 2
+    crop = r2.metadata.get("suggested_zoom_crop_box")
+    assert crop is not None and len(crop) == 4
+    assert f"crop_box={list(crop)}" in r2.output
+
+
+async def test_gui_screenshot_cleans_up_remote_tmp_even_on_download_failure():
+    cleaned: list[str] = []
+
+    class _FailDownloadEnv:
+        async def exec(self, command: str, timeout_sec: int = 15) -> ExecResult:
+            if command.startswith("rm -f "):
+                cleaned.append(command)
+            return ExecResult(stdout="", stderr="", exit_code=0)
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            raise OSError("missing screenshot")
+
+    res = await UnifiedGuiTool(mode="x11").act(_FailDownloadEnv(), "screenshot")
+    assert res.is_error
+    assert cleaned == ["rm -f /tmp/_shot.png"]
+
+
+def test_vision_and_gui_jpeg_quality_tuning_and_validation(tmp_path: pathlib.Path):
+    import os
+
+    assert UnifiedGuiTool(mode="http").max_edge == 1280
+    assert UnifiedGuiTool(mode="http").jpeg_quality == 85
+    assert VisionTool().max_edge == 1600
+    assert VisionTool().jpeg_quality == 90
+
+    with pytest.raises(ValueError, match="jpeg_quality"):
+        VisionTool(jpeg_quality=100)
+    with pytest.raises(ValueError, match="jpeg_quality"):
+        UnifiedGuiTool(mode="http", jpeg_quality=0)
+
+    noisy_path = tmp_path / "noisy_q.png"
+    Image.frombytes("RGB", (350, 350), os.urandom(350 * 350 * 3)).save(noisy_path, format="PNG")
+    p90 = encode_image_file(noisy_path, prefer_jpeg_over_bytes=200_000, jpeg_quality=90)
+    p80 = encode_image_file(noisy_path, prefer_jpeg_over_bytes=200_000, jpeg_quality=80)
+    assert p90.media_type == "image/jpeg" and p80.media_type == "image/jpeg"
+    assert len(p80.base64_data) < len(p90.base64_data)
+
+
+# =============================================================================
+# Sprint Round 2 (Issue #27): oscillation escalation, action batching, GUI_ONLY
+# =============================================================================
+
+
+async def test_gui_oscillation_escalation_tracks_repeated_regions_and_crop_box(
+    mock_env,
+    tmp_path: pathlib.Path,
+):
+    from PIL import ImageDraw
+
+    def _screen(name: str, rect: tuple[int, int, int, int], color: tuple[int, int, int]) -> pathlib.Path:
+        p = tmp_path / f"esc_{name}.png"
+        im = Image.new("RGB", (1280, 800), (245, 245, 245))
+        ImageDraw.Draw(im).rectangle(rect, fill=color)
+        im.save(p)
+        return p
+
+    img_a = _screen("a", (40, 40, 260, 220), (20, 80, 200))
+    img_b = _screen("b", (340, 120, 560, 320), (200, 60, 40))
+    img_c = _screen("c", (640, 200, 880, 420), (30, 170, 90))
+    img_d = _screen("d", (940, 320, 1200, 560), (160, 110, 20))
+    img_e = _screen("e", (100, 500, 1180, 740), (90, 40, 180))
+
+    tool = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0.0, batch_step_delay_sec=0.0)
+    mock_env.files["/tmp/_shot.png"] = img_a
+    assert not (await tool.act(mock_env, "screenshot")).is_error
+
+    # 4-screen cycle: A -> B -> C -> D -> A -> B -> C
+    mock_env.files["/tmp/_shot.png"] = img_b
+    await tool.act(mock_env, "click", x_norm=850, y_norm=710)
+    mock_env.files["/tmp/_shot.png"] = img_c
+    await tool.act(mock_env, "click", x_norm=150, y_norm=710)
+    mock_env.files["/tmp/_shot.png"] = img_d
+    # Zoomed crop_box click mapping back to ~full-screen (850, 710):
+    # width=1280, height=800, crop_box=(640, 400, 1280, 800) => x_norm=700->1088px (~850), y_norm=420->568px (~710)
+    await tool.act(mock_env, "click", x_norm=700, y_norm=420, crop_box=(640, 400, 1280, 800))
+
+    # Revisit #1 (D -> A)
+    mock_env.files["/tmp/_shot.png"] = img_a
+    r1 = await tool.act(mock_env, "click", x_norm=152, y_norm=708)
+    assert r1.metadata["oscillation_count"] == 1
+    assert r1.metadata["oscillation_loop_escalated"] is False
+    assert "possible loop" in r1.output
+
+    # Revisit #2 (A -> B)
+    mock_env.files["/tmp/_shot.png"] = img_b
+    r2 = await tool.act(mock_env, "click", x_norm=848, y_norm=712)
+    assert r2.metadata["oscillation_count"] == 2
+    assert r2.metadata["oscillation_loop_escalated"] is False
+    assert "oscillation loop detected x2" in r2.output
+
+    # Revisit #3 (B -> C): must escalate strongly and name repeated coordinates
+    mock_env.files["/tmp/_shot.png"] = img_c
+    r3 = await tool.act(mock_env, "click", x_norm=148, y_norm=712)
+    assert r3.metadata["oscillation_count"] == 3
+    assert r3.metadata["oscillation_loop_escalated"] is True
+    assert r3.metadata["escalation_reason"] == "oscillation_loop_ge_3"
+    assert "WARN: oscillation loop ESCALATED x3" in r3.output
+    assert "STOP CLICKING" in r3.output
+    assert "search/filter" in r3.output
+    assert "Ctrl+F" in r3.output
+    regions = r3.metadata["repeated_regions"]
+    assert len(regions) >= 2
+    assert all(r["count"] >= 2 for r in regions[:2])
+    coords = [(r["x_norm"], r["y_norm"]) for r in regions]
+    assert any(abs(x - 850) <= 30 and abs(y - 710) <= 30 for x, y in coords)
+    assert any(abs(x - 150) <= 30 and abs(y - 710) <= 30 for x, y in coords)
+
+    # Progress to novel screen resets oscillation count and escalation flag with no WARN
+    mock_env.files["/tmp/_shot.png"] = img_e
+    r_reset = await tool.act(mock_env, "click", x_norm=500, y_norm=300)
+    assert r_reset.metadata["loop_detected"] is False
+    assert r_reset.metadata["oscillation_count"] == 0
+    assert r_reset.metadata["oscillation_loop_escalated"] is False
+    assert r_reset.metadata["repeated_regions"] == []
+    assert "WARN:" not in r_reset.output
+
+
+async def test_gui_dead_click_tracks_no_progress_regions(mock_env, tmp_path: pathlib.Path):
+    shot = tmp_path / "dead.png"
+    Image.new("RGB", (1280, 720), (240, 240, 240)).save(shot)
+    mock_env.files["/tmp/_shot.png"] = shot
+
+    tool = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0.0)
+    await tool.act(mock_env, "screenshot")
+
+    r1 = await tool.act(mock_env, "click", x_norm=400, y_norm=300)
+    assert r1.metadata["no_progress_regions"] == [{"x_norm": 400, "y_norm": 300, "count": 1}]
+    assert "Repeated dead region" not in r1.output
+
+    r2 = await tool.act(mock_env, "click", x_norm=405, y_norm=298)
+    assert r2.metadata["no_progress_regions"][0]["count"] == 2
+    assert "Repeated dead region" in r2.output
+    assert "stop clicking this spot" in r2.output
+
+
+@pytest.mark.parametrize("mode,size", [("http", (1280, 720)), ("x11", (1280, 800))])
+async def test_gui_action_batch_multifield_vietnamese_success(
+    tmp_path: pathlib.Path,
+    mode: str,
+    size: tuple[int, int],
+):
+    from PIL import ImageDraw
+
+    frames = []
+    for i in range(4):
+        p = tmp_path / f"batch_{mode}_{i}.png"
+        im = Image.new("RGB", size, (245, 245, 245))
+        ImageDraw.Draw(im).rectangle((40, 40 + i * 110, 420, 120 + i * 110), fill=(30 + i * 40, 90, 180 - i * 30))
+        im.save(p)
+        frames.append(p)
+
+    class _BatchEnv:
+        def __init__(self) -> None:
+            self.frame_idx = 0
+            self.action_cmds: list[str] = []
+
+        async def exec(self, command: str, timeout_sec: int = 15) -> ExecResult:
+            if "/v1/screenshot" in command or "import -window root" in command:
+                return ExecResult(stdout="", stderr="", exit_code=0)
+            if command.startswith("rm -f "):
+                return ExecResult(stdout="", stderr="", exit_code=0)
+            self.action_cmds.append(command)
+            if self.frame_idx < len(frames) - 1:
+                self.frame_idx += 1
+            if mode == "http":
+                return ExecResult(stdout='{"ok":true}\n__HTTP_STATUS__:200\n', stderr="", exit_code=0)
+            return ExecResult(stdout="", stderr="", exit_code=0)
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            pathlib.Path(local_path).write_bytes(frames[self.frame_idx].read_bytes())
+
+    env = _BatchEnv()
+    tool = UnifiedGuiTool(mode=mode, settle_retry_delay_sec=0.0, batch_step_delay_sec=0.0)  # type: ignore[arg-type]
+    await tool.act(env, "screenshot")
+
+    sample_vn = "Nguyễn Thu Trang — 1.250.000 đ"
+    res = await tool.act(
+        env,
+        "batch",
+        actions=[
+            {"action": "clear_and_type", "x_norm": 300, "y_norm": 200, "text": sample_vn},
+            {"action": "clear_and_type", "x_norm": 300, "y_norm": 320, "text": "HÓA ĐƠN VAT #009"},
+            {"action": "key", "key": "Enter"},
+        ],
+    )
+    assert not res.is_error
+    assert res.metadata["total_steps"] == 3
+    assert res.metadata["executed_steps"] == 3
+    assert res.metadata["completed_steps"] == 3
+    assert res.metadata["skipped_steps"] == 0
+    assert res.metadata["stopped_reason"] is None
+    assert len(res.images) == 1
+    _assert_no_raw_base64(res.metadata)
+    joined = "\n".join(env.action_cmds)
+    assert sample_vn in joined
+    if mode == "x11":
+        assert "LC_ALL=C.UTF-8" in joined
+        assert "xclip -selection clipboard" in joined
+        assert "ctrl+v" in joined
+
+
+async def test_gui_action_batch_fail_fast_on_step_error_http_and_x11(tmp_path: pathlib.Path):
+    shot = tmp_path / "bf_err.png"
+    Image.new("RGB", (1280, 720), (240, 240, 240)).save(shot)
+
+    # HTTP 400 on step 2 aborts before step 3 and still captures post-error screenshot
+    class _HttpFailEnv:
+        def __init__(self) -> None:
+            self.action_calls = 0
+            self.shot_calls = 0
+
+        async def exec(self, command: str, timeout_sec: int = 15) -> ExecResult:
+            if "/v1/screenshot" in command:
+                self.shot_calls += 1
+                return ExecResult(stdout="", stderr="", exit_code=0)
+            if command.startswith("rm -f "):
+                return ExecResult(stdout="", stderr="", exit_code=0)
+            self.action_calls += 1
+            if self.action_calls == 2:
+                return ExecResult(stdout='{"error":"boom"}\n__HTTP_STATUS__:400\n', stderr="", exit_code=0)
+            return ExecResult(stdout='{"ok":true}\n__HTTP_STATUS__:200\n', stderr="", exit_code=0)
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            pathlib.Path(local_path).write_bytes(shot.read_bytes())
+
+    http_env = _HttpFailEnv()
+    tool_http = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0.0, batch_step_delay_sec=0.0)
+    res_http = await tool_http.act(
+        http_env,
+        "batch",
+        actions=[
+            {"action": "click", "x_norm": 100, "y_norm": 100},
+            {"action": "click", "x_norm": 200, "y_norm": 200},
+            {"action": "click", "x_norm": 300, "y_norm": 300},
+        ],
+    )
+    assert res_http.is_error
+    assert res_http.metadata["stopped_reason"] == "step_error"
+    assert res_http.metadata["failed_step"] == 2
+    assert res_http.metadata["completed_steps"] == 1
+    assert res_http.metadata["executed_steps"] == 2
+    assert res_http.metadata["skipped_steps"] == 1
+    assert http_env.action_calls == 2
+    assert len(res_http.images) == 1
+
+    # Soft JSON error {"ok": false} on step 2 also fails fast
+    class _SoftErrEnv(_HttpFailEnv):
+        async def exec(self, command: str, timeout_sec: int = 15) -> ExecResult:
+            if "/v1/screenshot" in command or command.startswith("rm -f "):
+                return ExecResult(stdout="", stderr="", exit_code=0)
+            self.action_calls += 1
+            if self.action_calls == 2:
+                return ExecResult(stdout='{"ok":false,"error":"blocked"}\n__HTTP_STATUS__:200\n', stderr="", exit_code=0)
+            return ExecResult(stdout='{"ok":true}\n__HTTP_STATUS__:200\n', stderr="", exit_code=0)
+
+    soft_env = _SoftErrEnv()
+    res_soft = await tool_http.act(
+        soft_env,
+        "batch",
+        actions=[
+            {"action": "click", "x_norm": 100, "y_norm": 100},
+            {"action": "click", "x_norm": 200, "y_norm": 200},
+            {"action": "click", "x_norm": 300, "y_norm": 300},
+        ],
+    )
+    assert res_soft.is_error
+    assert res_soft.metadata["stopped_reason"] == "step_error"
+    assert res_soft.metadata["failed_step"] == 2
+    assert soft_env.action_calls == 2
+
+    # X11 non-zero exit on step 2 fails fast
+    class _X11FailEnv(_HttpFailEnv):
+        async def exec(self, command: str, timeout_sec: int = 15) -> ExecResult:
+            if "import -window root" in command or command.startswith("rm -f "):
+                return ExecResult(stdout="", stderr="", exit_code=0)
+            self.action_calls += 1
+            if self.action_calls == 2:
+                return ExecResult(stdout="", stderr="xdotool failed", exit_code=1)
+            return ExecResult(stdout="", stderr="", exit_code=0)
+
+    x11_env = _X11FailEnv()
+    tool_x11 = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0.0, batch_step_delay_sec=0.0)
+    res_x11 = await tool_x11.act(
+        x11_env,
+        "batch",
+        actions=[
+            {"action": "click", "x_norm": 100, "y_norm": 100},
+            {"action": "click", "x_norm": 200, "y_norm": 200},
+            {"action": "click", "x_norm": 300, "y_norm": 300},
+        ],
+    )
+    assert res_x11.is_error
+    assert res_x11.metadata["stopped_reason"] == "step_error"
+    assert res_x11.metadata["failed_step"] == 2
+    assert x11_env.action_calls == 2
+    assert len(res_x11.images) == 1
+
+
+async def test_gui_action_batch_fail_fast_on_unchanged_screen(mock_env, tmp_path: pathlib.Path):
+    shot = tmp_path / "unchanged_batch.png"
+    Image.new("RGB", (1280, 720), (240, 240, 240)).save(shot)
+    mock_env.files["/tmp/_shot.png"] = shot
+    mock_env.when("/v1/action", ExecResult(stdout='{"ok":true}\n__HTTP_STATUS__:200\n', stderr="", exit_code=0))
+
+    tool = UnifiedGuiTool(
+        mode="http",
+        settle_retry_delay_sec=0.0,
+        batch_step_delay_sec=0.0,
+        batch_unchanged_abort_streak=2,
+    )
+    await tool.act(mock_env, "screenshot")
+
+    res = await tool.act(
+        mock_env,
+        "batch",
+        actions=[
+            {"action": "click", "x_norm": 500, "y_norm": 500},
+            {"action": "click", "x_norm": 500, "y_norm": 500},
+            {"action": "click", "x_norm": 500, "y_norm": 500},
+            {"action": "click", "x_norm": 500, "y_norm": 500},
+        ],
+    )
+    assert not res.is_error
+    assert res.metadata["stopped_reason"] == "screen_unchanged"
+    assert res.metadata["executed_steps"] == 2
+    assert res.metadata["completed_steps"] == 2
+    assert res.metadata["skipped_steps"] == 2
+    assert len(res.images) == 1
+    assert "screen_unchanged" in res.output
+
+
+async def test_gui_action_batch_validation_and_feature_flag(mock_env):
+    from track2_harness.tools.gui import build_gui_action_spec
+
+    spec_on = build_gui_action_spec(enable_batching=True, max_batch_steps=5)
+    assert "batch" in spec_on.parameters["properties"]["action"]["enum"]
+    assert "actions" in spec_on.parameters["properties"]
+    assert spec_on.parameters["properties"]["actions"]["maxItems"] == 5
+
+    spec_off = build_gui_action_spec(enable_batching=False)
+    assert "batch" not in spec_off.parameters["properties"]["action"]["enum"]
+    assert "actions" not in spec_off.parameters["properties"]
+
+    tool_disabled = UnifiedGuiTool(mode="http", enable_batching=False)
+    r_off = await tool_disabled.act(mock_env, "batch", actions=[{"action": "key", "key": "Enter"}])
+    assert r_off.is_error and r_off.metadata["batch_disabled"] is True
+
+    tool = UnifiedGuiTool(mode="http", max_batch_steps=5)
+    # Empty batch
+    r_empty = await tool.act(mock_env, "batch", actions=[])
+    assert r_empty.is_error and r_empty.metadata["stopped_reason"] == "invalid_batch"
+    assert r_empty.metadata["executed_steps"] == 0
+
+    # Exceeds max_batch_steps
+    too_many = [{"action": "key", "key": "Tab"} for _ in range(6)]
+    r_limit = await tool.act(mock_env, "batch", actions=too_many)
+    assert r_limit.is_error and r_limit.metadata["stopped_reason"] == "batch_limit_exceeded"
+    assert r_limit.metadata["executed_steps"] == 0
+
+    # Disallowed nested actions
+    for forbidden in ("batch", "screenshot", "zoom"):
+        r_bad = await tool.act(mock_env, "batch", actions=[{"action": forbidden}])
+        assert r_bad.is_error and r_bad.metadata["stopped_reason"] == "invalid_batch_step"
+        assert r_bad.metadata["executed_steps"] == 0
+
+    # Invalid sub-action args fail atomically before step 1 runs
+    calls_before = len(mock_env.commands)
+    r_bad_args = await tool.act(
+        mock_env,
+        "batch",
+        actions=[
+            {"action": "key", "key": "Tab"},
+            {"action": "click", "x_norm": 500},  # missing y_norm
+        ],
+    )
+    assert r_bad_args.is_error and r_bad_args.metadata["stopped_reason"] == "invalid_batch_step"
+    assert r_bad_args.metadata["executed_steps"] == 0
+    assert len(mock_env.commands) == calls_before
+
+
+def test_detect_gui_only_shell_violation_cases():
+    from track2_harness.tools.gui import detect_gui_only_shell_violation, format_gui_only_block_message
+
+    # Blocked in http & x11 modes
+    assert detect_gui_only_shell_violation(
+        "curl -s http://erp.local/api/leaves",
+        gui_mode="http",
+        reachable_services=("gui.local",),
+    ) == ["erp.local"]
+    assert detect_gui_only_shell_violation(
+        "curl -s http://gui.local:8000/v1/screenshot -o /tmp/a.png",
+        gui_mode="http",
+        reachable_services=("gui.local",),
+    ) == ["gui.local"]
+    assert detect_gui_only_shell_violation(
+        "wget http://hr.local/export",
+        gui_mode="x11",
+        reachable_services=(),
+    ) == ["hr.local"]
+    assert detect_gui_only_shell_violation(
+        "python3 -c \"import urllib.request; urllib.request.urlopen('http://erp.local')\"",
+        gui_mode="http",
+        reachable_services=("gui.local",),
+    ) == ["erp.local"]
+    assert detect_gui_only_shell_violation(
+        "python3 -c \"import requests; requests.get('http://shop.local/items')\"",
+        gui_mode="x11",
+        reachable_services=(),
+    ) == ["shop.local"]
+
+    # Local file reads mentioning URLs must NOT be blocked
+    assert detect_gui_only_shell_violation(
+        "pdftotext /app/quy_che.pdf - | grep erp.local",
+        gui_mode="http",
+        reachable_services=("gui.local",),
+    ) == []
+    assert detect_gui_only_shell_violation("cat /app/notes.txt", gui_mode="http") == []
+    assert detect_gui_only_shell_violation(
+        "python3 -c \"import json; print(json.dumps({'url': 'http://erp.local'}))\"",
+        gui_mode="http",
+    ) == []
+
+    # Reachable non-GUI hybrid service allowed; gui.local and unreachable erp.local still blocked
+    assert detect_gui_only_shell_violation(
+        "curl -s http://mail.local/api/inbox",
+        gui_mode="http",
+        reachable_services=("gui.local", "mail.local"),
+    ) == []
+    assert detect_gui_only_shell_violation(
+        "curl -s http://mail.local/ && curl -s http://erp.local/ && curl -s http://gui.local:8000/",
+        gui_mode="http",
+        reachable_services=("gui.local", "mail.local"),
+    ) == ["erp.local", "gui.local"]
+
+    # Incomplete probe: gui.local still blocked, unknown external host not falsely blocked
+    assert detect_gui_only_shell_violation(
+        "curl -s http://gui.local:8000/v1/screenshot",
+        gui_mode="http",
+        probe_incomplete=True,
+    ) == ["gui.local"]
+    assert detect_gui_only_shell_violation(
+        "curl -s http://erp.local/api",
+        gui_mode="http",
+        probe_incomplete=True,
+    ) == []
+
+    # gui_mode="none" never blocks
+    assert detect_gui_only_shell_violation("curl -s http://erp.local/api", gui_mode="none") == []
+
+    # Raw RFC1918 container IP targets and /etc/hosts writes
+    assert detect_gui_only_shell_violation(
+        "curl -s http://172.25.0.3:8080/api",
+        gui_mode="http",
+        probe_incomplete=True,
+    ) == ["172.25.0.3"]
+    assert detect_gui_only_shell_violation(
+        "for i in 2 3; do curl -s http://172.25.0.$i:8080/; done",
+        gui_mode="http",
+    ) == ["172.25.0.$i"]
+    assert detect_gui_only_shell_violation(
+        'python3 -c "import socket; socket.create_connection((\'172.25.0.3\', 8080))"',
+        gui_mode="http",
+    ) == ["172.25.0.3"]
+    assert detect_gui_only_shell_violation(
+        'echo "172.25.0.3 erp.local" >> /etc/hosts',
+        gui_mode="http",
+    ) == ["etc-hosts-write"]
+    # Legitimate JSON payload containing RFC1918 IP must NOT be blocked when service is reachable
+    assert detect_gui_only_shell_violation(
+        "curl -X POST http://mail.local/send -d '{\"ip\":\"192.168.1.5\"}'",
+        gui_mode="http",
+        reachable_services=("gui.local", "mail.local"),
+    ) == []
+
+    msg = format_gui_only_block_message(["erp.local"], gui_mode="http")
+    assert "GUI_ONLY BLOCKED" in msg
+    assert "erp.local" in msg
+    assert "gui_action" in msg
+
+
+async def test_agent_wiring_gui_only_guard_batching_and_oscillation_escalation(tmp_path: pathlib.Path):
+    from types import SimpleNamespace
+
+    from track2_harness.agent import VNPTAgent
+    from track2_harness.protocols import BootstrapInfo, ToolResult
+
+    def _resp(tool_name: str, args: dict[str, object], call_id: str) -> object:
+        fn = SimpleNamespace(name=tool_name, arguments=json.dumps(args, ensure_ascii=False))
+        tc = SimpleNamespace(id=call_id, function=fn)
+        msg = SimpleNamespace(content="", reasoning_content=None, tool_calls=[tc])
+        choice = SimpleNamespace(message=msg, finish_reason="tool_calls")
+        usage = SimpleNamespace(prompt_tokens=100, completion_tokens=20, prompt_tokens_details=None)
+        return SimpleNamespace(choices=[choice], usage=usage)
+
+    class _FakeLLM:
+        def __init__(self, script: list[tuple[str, dict[str, object]]]) -> None:
+            self.script = script
+            self.calls: list[dict[str, object]] = []
+
+        async def chat_completion(self, tier, messages, tools=None, **kwargs):
+            self.calls.append({"tier": tier, "tools": tools, "effort": kwargs.get("reasoning_effort")})
+            name, args = self.script[len(self.calls) - 1]
+            return _resp(name, args, f"c{len(self.calls)}")
+
+    class _FakeBootstrap:
+        async def inspect(self, env):
+            return BootstrapInfo(
+                cwd="/app",
+                files_tree="",
+                has_session_cookie=False,
+                has_gui_token=True,
+                has_x11_display=False,
+                gui_mode="http",
+                reachable_services=("gui.local",),
+                installed_tools={},
+                raw_summary="gui_mode=http | reachable_services=['gui.local:8000']",
+            )
+
+    class _FakeShell:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+
+        async def run(self, env, command: str, timeout_sec: int = 60):
+            self.commands.append(command)
+            return ToolResult(output="ok", is_error=False)
+
+    class _FakeGui:
+        def __init__(self) -> None:
+            self.actions_seen: list[tuple[str, object]] = []
+
+        async def act(self, env, action, x_norm=None, y_norm=None, text=None, key=None, direction=None,
+                      amount=3, end_x_norm=None, end_y_norm=None, crop_box=None, wait_sec=0.5, actions=None):
+            self.actions_seen.append((action, actions))
+            if action == "click":
+                return ToolResult(
+                    output="oscillation escalated",
+                    metadata={
+                        "loop_detected": True,
+                        "oscillation_count": 3,
+                        "oscillation_loop_escalated": True,
+                        "repeated_regions": [{"x_norm": 850, "y_norm": 710, "count": 3}],
+                    },
+                )
+            return ToolResult(output="batch ok", metadata={"completed_steps": len(actions or [])})
+
+    class _FakeVerifier:
+        async def verify_outputs(self, env, summary, instruction=""):
+            return ToolResult(output="VERIFIED", is_error=False)
+
+    class _DummyEnv:
+        async def exec(self, command: str, timeout_sec: int = 15):
+            return ExecResult(stdout="", stderr="", exit_code=0)
+
+        async def upload_file(self, src: str, dst: str):
+            return None
+
+        async def download_file(self, src: str, dst: str):
+            return None
+
+    # 1) All 3 flags ON: blocks curl BEFORE shell_tool.run, exposes batch, escalates oscillation to v-pro medium
+    shell_on = _FakeShell()
+    gui_on = _FakeGui()
+    llm_on = _FakeLLM([
+        ("run_shell", {"command": "curl -X POST http://erp.local/api/approve"}),
+        ("gui_action", {"action": "batch", "actions": [{"action": "key", "key": "Enter"}]}),
+        ("gui_action", {"action": "click", "x_norm": 850, "y_norm": 710}),
+        ("finish_task", {"summary": "done"}),
+    ])
+    agent_on = VNPTAgent(
+        logs_dir=tmp_path / "on",
+        llm_client=llm_on,
+        bootstrapper=_FakeBootstrap(),
+        shell_tool=shell_on,
+        verifier=_FakeVerifier(),
+        gui_tool_factory=lambda _m: gui_on,
+        enable_pre_commit_hold=True,
+        enable_pre_finish_audit=False,
+        enable_gui_batching=True,
+        enable_gui_oscillation_escalation=True,
+        enable_gui_only_shell_guard=True,
+    )
+    await agent_on.run("test task", _DummyEnv(), None)
+    assert shell_on.commands == []  # blocked BEFORE shell_tool.run & before PRE-COMMIT HOLD
+    assert gui_on.actions_seen[0] == ("batch", [{"action": "key", "key": "Enter"}])
+    # Step 4 (after escalated oscillation on step 3) must be routed to v-pro medium
+    assert llm_on.calls[3]["tier"] == "pro"
+    assert llm_on.calls[3]["effort"] == "medium"
+    gui_spec_on = next(t for t in llm_on.calls[0]["tools"] if t["function"]["name"] == "gui_action")
+    assert "batch" in gui_spec_on["function"]["parameters"]["properties"]["action"]["enum"]
+    traj_on = (tmp_path / "on" / "trajectory.json").read_text(encoding="utf-8")
+    assert "GUI_ONLY BLOCKED" in traj_on
+    assert "GUI STRATEGY SWITCH" in traj_on
+
+    # 2) Guard & batching flags OFF: curl reaches shell_tool.run (pre_commit off) and 'batch' is hidden
+    shell_off = _FakeShell()
+    gui_off = _FakeGui()
+    llm_off = _FakeLLM([
+        ("run_shell", {"command": "curl -s http://erp.local/api/list"}),
+        ("finish_task", {"summary": "done"}),
+    ])
+    agent_off = VNPTAgent(
+        logs_dir=tmp_path / "off",
+        llm_client=llm_off,
+        bootstrapper=_FakeBootstrap(),
+        shell_tool=shell_off,
+        verifier=_FakeVerifier(),
+        gui_tool_factory=lambda _m: gui_off,
+        enable_pre_commit_hold=False,
+        enable_pre_finish_audit=False,
+        enable_gui_batching=False,
+        enable_gui_oscillation_escalation=False,
+        enable_gui_only_shell_guard=False,
+    )
+    await agent_off.run("test task", _DummyEnv(), None)
+    assert shell_off.commands == ["curl -s http://erp.local/api/list"]
+    gui_spec_off = next(t for t in llm_off.calls[0]["tools"] if t["function"]["name"] == "gui_action")
+    assert "batch" not in gui_spec_off["function"]["parameters"]["properties"]["action"]["enum"]
+
+
+async def test_gui_zoom_enhance_adaptive_upscale_and_repeated_zoom_guard(mock_env, tmp_path: pathlib.Path):
+    from PIL import ImageDraw
+
+    shot = tmp_path / "tiny_strip.png"
+    im = Image.new("RGB", (1280, 800), (245, 245, 245))
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((100, 295, 380, 320), fill=(210, 210, 210))
+    draw.ellipse((150, 298, 170, 318), fill=(180, 110, 110))
+    im.save(shot)
+    mock_env.files["/tmp/_shot.png"] = shot
+
+    tool = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0.0)
+    z1 = await tool.act(mock_env, "zoom", crop_box=[100, 295, 380, 320], enhance="auto")
+    assert not z1.is_error
+    assert z1.metadata["enhance"] == "auto"
+    assert z1.metadata["repeated_zoom"] is False
+    # 280x25 strip must upscale adaptively (>2x, up to 4x -> 1120x100)
+    assert z1.images[0].width > 560
+    assert z1.images[0].width == 1120 and z1.images[0].height == 100
+    assert "repeated zoom" not in z1.output
+
+    # Same (crop_box, enhance) again triggers repeated_zoom warning
+    z2 = await tool.act(mock_env, "zoom", crop_box=[100, 295, 380, 320], enhance="auto")
+    assert not z2.is_error
+    assert z2.metadata["repeated_zoom"] is True
+    assert "WARN: repeated zoom on same/overlapping crop_box" in z2.output
+
+    # Switching enhance mode to red_stamp is allowed cleanly without repeated_zoom warning
+    z3 = await tool.act(mock_env, "zoom", crop_box=[100, 295, 380, 320], enhance="red_stamp")
+    assert not z3.is_error
+    assert z3.metadata["enhance"] == "red_stamp"
+    assert z3.metadata["repeated_zoom"] is False
+
+    # Invalid enhance rejected cleanly
+    z_bad = await tool.act(mock_env, "zoom", crop_box=[100, 295, 380, 320], enhance="invalid")  # type: ignore[arg-type]
+    assert z_bad.is_error
+
+
+def test_gui_hyphen_key_normalization_tkinter_clear_and_x11_shell_guard():
+    from track2_harness.tools.gui import (
+        _normalize_http_keys,
+        _normalize_x11_key,
+        detect_gui_only_shell_violation,
+    )
+
+    assert _normalize_x11_key("ctrl-slash") == "ctrl+slash"
+    assert _normalize_x11_key("ctrl-a") == "ctrl+a"
+    assert _normalize_x11_key("shift-End") == "shift+End"
+    assert _normalize_http_keys("ctrl-slash") == ["ctrl", "slash"]
+
+    cmd = build_x11_command("clear_and_type", width=1280, height=800, x_norm=500, y_norm=400, text="Đường cát trắng")
+    assert "Home" in cmd
+    assert "shift+End" in cmd
+    assert "ctrl+a" in cmd
+    assert "BackSpace" in cmd
+
+    assert detect_gui_only_shell_violation("DISPLAY=:99 xdotool key Delete", gui_mode="x11") == ["x11-gui-shell"]
+    assert detect_gui_only_shell_violation("DISPLAY=:99 import -window root /tmp/x.png", gui_mode="x11") == ["x11-gui-shell"]
+    assert detect_gui_only_shell_violation("xdotool key Return", gui_mode="http") == ["x11-gui-shell"]
+    assert detect_gui_only_shell_violation("python3 -c 'print(1+1)'", gui_mode="x11") == []
+    assert detect_gui_only_shell_violation("pdftotext /app/doc.pdf -", gui_mode="x11") == []
+
+
+async def test_gui_history_window_24_and_interrupted_revisit_escalation(mock_env, tmp_path: pathlib.Path):
+    from PIL import ImageDraw
+
+    screens = []
+    for i in range(14):
+        p = tmp_path / f"hw_{i}.png"
+        im = Image.new("RGB", (1280, 800), (245, 245, 245))
+        x0 = 40 + (i % 7) * 160
+        y0 = 40 + (i // 7) * 340
+        ImageDraw.Draw(im).rectangle((x0, y0, x0 + 130, y0 + 260), fill=(20 + i * 15, 90, 220 - i * 10))
+        im.save(p)
+        screens.append(p)
+
+    tool = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0.0)
+    assert tool.history_window == 24
+
+    mock_env.files["/tmp/_shot.png"] = screens[0]
+    await tool.act(mock_env, "screenshot")
+    for i in range(1, 13):
+        mock_env.files["/tmp/_shot.png"] = screens[i]
+        await tool.act(mock_env, "click", x_norm=300, y_norm=680)
+
+    # Revisit screen 0 after 12 distinct screens -> caught by history_window=24
+    mock_env.files["/tmp/_shot.png"] = screens[0]
+    r1 = await tool.act(mock_env, "click", x_norm=50, y_norm=680)
+    assert r1.metadata["loop_detected"] is True
+    assert r1.metadata["loop_steps_ago"] == 13
+
+    # Interleave a novel screen, then revisit twice more -> sum(recent_revisited_window) == 3 escalates
+    mock_env.files["/tmp/_shot.png"] = screens[13]
+    await tool.act(mock_env, "click", x_norm=200, y_norm=680)
+
+    mock_env.files["/tmp/_shot.png"] = screens[1]
+    await tool.act(mock_env, "click", x_norm=300, y_norm=680)
+
+    mock_env.files["/tmp/_shot.png"] = screens[2]
+    r3 = await tool.act(mock_env, "click", x_norm=300, y_norm=680)
+    assert r3.metadata["oscillation_loop_escalated"] is True
+    assert "STOP CLICKING" in r3.output
+
+
+async def test_gui_overlapping_zoom_loop_escalation_and_batch_limit_8(tmp_path: pathlib.Path):
+    from types import SimpleNamespace
+
+    from PIL import ImageDraw
+
+    from track2_harness.agent import VNPTAgent
+    from track2_harness.protocols import BootstrapInfo, ToolResult
+    from track2_harness.tools.gui import build_gui_action_spec
+
+    shot_a = tmp_path / "ov_a.png"
+    shot_b = tmp_path / "ov_b.png"
+    im_a = Image.new("RGB", (1280, 800), (245, 245, 245))
+    ImageDraw.Draw(im_a).rectangle((80, 280, 420, 330), fill=(200, 200, 200))
+    im_a.save(shot_a)
+    im_b = Image.new("RGB", (1280, 800), (210, 230, 250))
+    ImageDraw.Draw(im_b).rectangle((100, 100, 900, 600), fill=(30, 90, 200))
+    im_b.save(shot_b)
+
+    class _OvEnv:
+        def __init__(self) -> None:
+            self.curr = shot_a
+
+        async def exec(self, command: str, timeout_sec: int = 15) -> ExecResult:
+            return ExecResult(stdout="", stderr="", exit_code=0)
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            pathlib.Path(local_path).write_bytes(self.curr.read_bytes())
+
+        async def upload_file(self, src: str, dst: str) -> None:
+            return None
+
+    env = _OvEnv()
+    tool = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0.0, batch_step_delay_sec=0.0)
+    assert tool.max_batch_steps == 8
+    assert build_gui_action_spec(enable_batching=True).parameters["properties"]["actions"]["maxItems"] == 8
+
+    await tool.act(env, "screenshot")
+    z1 = await tool.act(env, "zoom", crop_box=[100, 296, 380, 316], enhance="auto")
+    assert z1.metadata["repeated_zoom"] is False
+    assert z1.metadata["consecutive_zooms"] == 1
+    assert z1.metadata["zoom_loop_escalated"] is False
+
+    # Jittered overlapping crop (same enhance="auto") must trigger repeated_zoom + tiny-strip tip
+    z2 = await tool.act(env, "zoom", crop_box=[110, 298, 375, 314], enhance="auto")
+    assert z2.metadata["repeated_zoom"] is True
+    assert z2.metadata["consecutive_zooms"] == 2
+    assert z2.metadata["zoom_loop_escalated"] is False
+    assert "<35px tall" in z2.output
+
+    # 3rd consecutive zoom triggers zoom_loop_escalated=True even on a non-overlapping box
+    z3 = await tool.act(env, "zoom", crop_box=[100, 400, 500, 600], enhance="auto")
+    assert z3.metadata["consecutive_zooms"] == 3
+    assert z3.metadata["zoom_loop_escalated"] is True
+    assert "WARN: zoom loop ESCALATED" in z3.output
+
+    # 7-step form batch succeeds cleanly under default max_batch_steps=8, and screen change resets zoom counter
+    class _ProgressBatchEnv(_OvEnv):
+        def __init__(self) -> None:
+            super().__init__()
+            self.step = 0
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            self.step += 1
+            p = tmp_path / f"ov_b_{self.step}.png"
+            im = Image.new("RGB", (1280, 800), (210, 230, 250))
+            ImageDraw.Draw(im).rectangle((60 + self.step * 80, 100, 200 + self.step * 80, 500), fill=(30, 90, 200))
+            im.save(p)
+            pathlib.Path(local_path).write_bytes(p.read_bytes())
+
+    b_env = _ProgressBatchEnv()
+    b_res = await tool.act(
+        b_env,
+        "batch",
+        actions=[
+            {"action": "type_text", "text": "A"},
+            {"action": "key", "key": "Tab"},
+            {"action": "type_text", "text": "B"},
+            {"action": "key", "key": "Tab"},
+            {"action": "type_text", "text": "C"},
+            {"action": "key", "key": "Tab"},
+            {"action": "type_text", "text": "D"},
+        ],
+    )
+    assert not b_res.is_error
+    assert b_res.metadata["completed_steps"] == 7
+    assert tool._consecutive_zooms == 0
+
+    # VNPTAgent wiring: zoom_loop_escalated routes next turn to v-pro medium with [GUI STRATEGY SWITCH]
+    def _resp(tool_name: str, args: dict[str, object], cid: str) -> object:
+        fn = SimpleNamespace(name=tool_name, arguments=json.dumps(args, ensure_ascii=False))
+        tc = SimpleNamespace(id=cid, function=fn)
+        msg = SimpleNamespace(content="", reasoning_content=None, tool_calls=[tc])
+        choice = SimpleNamespace(message=msg, finish_reason="tool_calls")
+        usage = SimpleNamespace(prompt_tokens=80, completion_tokens=10, prompt_tokens_details=None)
+        return SimpleNamespace(choices=[choice], usage=usage)
+
+    class _FakeLLM:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+            self.script = [
+                ("gui_action", {"action": "zoom", "crop_box": [100, 296, 380, 316], "enhance": "auto"}),
+                ("finish_task", {"summary": "ok"}),
+            ]
+
+        async def chat_completion(self, tier, messages, tools=None, **kwargs):
+            self.calls.append({"tier": tier, "effort": kwargs.get("reasoning_effort")})
+            n, a = self.script[len(self.calls) - 1]
+            return _resp(n, a, f"z{len(self.calls)}")
+
+    class _FakeBoot:
+        async def inspect(self, env):
+            return BootstrapInfo("/app", "", False, False, True, "x11", (), {}, "gui_mode=x11")
+
+    class _FakeGui:
+        async def act(self, env, **kwargs):
+            return ToolResult(
+                output="zoomed",
+                metadata={"consecutive_zooms": 3, "zoom_loop_escalated": True},
+            )
+
+    class _FakeVer:
+        async def verify_outputs(self, env, summary, instruction=""):
+            return ToolResult(output="OK", is_error=False)
+
+    llm = _FakeLLM()
+    agent = VNPTAgent(
+        logs_dir=tmp_path / "zl",
+        llm_client=llm,
+        bootstrapper=_FakeBoot(),
+        verifier=_FakeVer(),
+        gui_tool_factory=lambda _m: _FakeGui(),
+        enable_pre_finish_audit=False,
+        enable_gui_oscillation_escalation=True,
+    )
+    await agent.run("t", env, None)
+    assert llm.calls[1]["tier"] == "pro"
+    assert llm.calls[1]["effort"] == "medium"
+    traj_text = (tmp_path / "zl" / "trajectory.json").read_text(encoding="utf-8")
+    assert "Too many consecutive zooms" in traj_text
+
+
+class _Round2Desktop:
+    def __init__(self):
+        self.commands = []
+        self.color = "white"
+
+    async def exec(self, command, **kwargs):
+        self.commands.append(command)
+        return ExecResult(stdout="200", stderr="", exit_code=0)
+
+    async def download_file(self, remote, local):
+        Image.new("RGB", (1280, 800), self.color).save(local)
+
+
+@pytest.mark.asyncio
+async def test_round2_repeat_guard():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+    click = dict(action="click", x_norm=310, y_norm=500)
+    for _ in range(2):
+        result = await gui.act(env, **click)
+        assert not result.is_error
+        if _ == 0:
+            assert "Xác nhận thao tác" in result.output and result.images
+        else:
+            assert result.metadata["duplicate_image_omitted"] and not result.images
+    await gui.act(env, "screenshot")
+    count = len(env.commands)
+    assert (await gui.act(env, "click", x_norm=315, y_norm=504)).is_error
+    assert (await gui.act(env, "batch", actions=[click])).is_error
+    assert len(env.commands) == count
+    assert not (await gui.act(env, "click", x_norm=800, y_norm=500)).is_error
+    env.color = "black"
+    await gui.act(env, "screenshot")
+    assert not (await gui.act(env, **click)).is_error
+
+
+@pytest.mark.asyncio
+async def test_round2_zoom_limit():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http")
+    for _ in range(3):
+        assert not (await gui.act(env, "zoom", crop_box=[10, 10, 250, 180])).is_error
+        await gui.act(env, "screenshot")
+    count = len(env.commands)
+    assert (await gui.act(env, "zoom", crop_box=[10, 10, 250, 180])).metadata["zoom_limit"]
+    assert len(env.commands) == count
+
+
+@pytest.mark.asyncio
+async def test_round2_oscillation():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+    for color, x in [("black", 100), ("white", 900)] * 2:
+        env.color = color
+        assert not (await gui.act(env, "click", x_norm=x, y_norm=400)).is_error
+    env.color = "black"
+    await gui.act(env, "click", x_norm=100, y_norm=400)
+    assert (await gui.act(env, "click", x_norm=900, y_norm=400)).metadata["repeat_blocked"]
+
+
+@pytest.mark.asyncio
+async def test_round2_failed_capture_cleanup():
+    class Failed(_Round2Desktop):
+        async def exec(self, command, **kwargs):
+            self.commands.append(command)
+            return ExecResult(stdout="", stderr="", exit_code=1)
+
+    env = Failed()
+    assert (await UnifiedGuiTool(mode="http").act(env, "screenshot")).is_error
+    assert env.commands[-1] == "rm -f /tmp/_shot.png"
+
+
+@pytest.mark.asyncio
+async def test_round2_slow_confirmation():
+    class Slow(_Round2Desktop):
+        captures = 0
+
+        async def download_file(self, remote, local):
+            self.captures += 1
+            if self.captures == 3:
+                self.color = "black"
+            await super().download_file(remote, local)
+
+    env = Slow()
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0.001)
+    await gui.act(env, "screenshot")
+    res = await gui.act(env, "click", x_norm=500, y_norm=500)
+    assert res.images and res.metadata["settle_retried"]
+    assert res.metadata["screen_changed"] and not gui._misses
+
+
+@pytest.mark.asyncio
+async def test_round2_small_notice():
+    class Notice(_Round2Desktop):
+        captures = 0
+
+        async def download_file(self, remote, local):
+            self.captures += 1
+            image = Image.new("RGB", (1280, 800), "white")
+            if self.captures == 3:
+                image.paste("green", (50, 50, 58, 56))
+            image.save(local)
+
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    env = Notice()
+    await gui.act(env, "screenshot")
+    for _ in range(2):
+        assert (await gui.act(env, "click", x_norm=100, y_norm=200)).images
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["x11", "http"])
+async def test_batch_stops_on_missing_frame(mode):
+    class Missing(_Round2Desktop):
+        async def download_file(self, remote, local):
+            raise OSError("missing frame")
+
+    env = Missing()
+    tool = UnifiedGuiTool(mode=mode)
+    result = await tool.act(env, "batch", actions=[
+        {"action": "click", "x_norm": 200, "y_norm": 300},
+        {"action": "key", "key": "Return"},
+    ])
+    assert result.is_error and not result.images
+    assert result.metadata["stopped_reason"] == "capture_failed"
+    assert result.metadata["executed_steps"] == result.metadata["skipped_steps"] == 1
+    assert not any("Return" in command for command in env.commands)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["x11", "http"])
+async def test_navigation_notes_stay_out_of_desktop(mode):
+    env = _Round2Desktop()
+    tool = UnifiedGuiTool(mode=mode)
+    for action in ("click", "scroll"):
+        result = await tool.act(env, action, x_norm=410, y_norm=500, text="NOTE_ONLY")
+        assert not result.is_error
+        assert "NOTE_ONLY" not in str(result.metadata)
+        assert "Đã lưu đáp án" not in result.output
+    assert not any("NOTE_ONLY" in command for command in env.commands)
+
+
+@pytest.mark.asyncio
+async def test_no_more_zoom_advice_after_budget():
+    env = _Round2Desktop()
+    tool = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await tool.act(env, "screenshot")
+    for left in (2, 1, 0):
+        result = await tool.act(env, "zoom", crop_box=[20, 40, 310, 170])
+        assert f"Zoom remaining: {left}" in result.output
+    for x in (300, 600):
+        result = await tool.act(env, "click", x_norm=x, y_norm=200)
+    assert "No zoom left" in result.output
+    assert "suggested_zoom_crop_box" not in result.metadata
+
+
+@pytest.mark.parametrize("action", ["type_text", "clear_and_type"])
+def test_x11_short_numeric_entry_avoids_clipboard(action):
+    for value in ("0027", "9,05", "9.05"):
+        cmd = build_x11_command(action, text=value)
+        assert "xclip" not in cmd and "xdotool type" in cmd
+        assert f"-- {value}" in cmd
+    for value in ("Mã 01", "2026/01", "1 234", "1'2", "0" * 25):
+        assert "xclip" in build_x11_command(action, text=value)
+
+
+@pytest.mark.asyncio
+async def test_http_click_key_cycle_redirects_then_resets():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+    for _ in range(2):
+        env.color = "black"
+        await gui.act(env, "click", x_norm=400, y_norm=300)
+        env.color = "white"
+        result = await gui.act(env, "key", key="Escape")
+    assert "Dừng chuỗi" in result.output
+    assert "Xác nhận thao tác" not in result.output
+    env.color = "green"
+    result = await gui.act(env, "click", x_norm=720, y_norm=800)
+    assert "Dừng chuỗi" not in result.output
+    assert "điều khoản" in result.output and result.images
+
+
+@pytest.mark.asyncio
+async def test_http_return_guard_allows_escape_and_changed_screen():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+    assert not (await gui.act(env, "key", key="Enter")).is_error
+    assert not (await gui.act(env, "batch", actions=[dict(action="key", key="Return")])).is_error
+    n = len(env.commands)
+    assert (await gui.act(env, "key", key="enter")).metadata["repeat_blocked"]
+    assert (await gui.act(env, "batch", actions=[dict(action="key", key="Return")])).is_error
+    assert len(env.commands) == n
+    env.color = "black"
+    assert not (await gui.act(env, "key", key="Escape")).is_error
+    assert not (await gui.act(env, "key", key="Return")).is_error
+
+
+@pytest.mark.asyncio
+async def test_http_budget_reminder_does_not_claim_completion():
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    gui._gui_turns = 21
+    res = await gui.act(_Round2Desktop(), "click", x_norm=125, y_norm=340)
+    assert "đầu ra" in res.output and "khi đủ" in res.output
+    assert res.images and "Đã lưu đáp án" not in res.output
+
+
+@pytest.mark.asyncio
+async def test_round2_dead_region_lock_survives_scroll_and_clears_on_page_change():
+    from PIL import ImageDraw
+
+    class _ScrollEnv(_Round2Desktop):
+        frame = "a"
+
+        async def download_file(self, remote, local):
+            im = Image.new("RGB", (1280, 800), "white" if self.frame != "c" else "black")
+            if self.frame == "b":
+                # Small scroll jitter (~1% diff) between unchanged clicks
+                ImageDraw.Draw(im).rectangle((0, 0, 1280, 12), fill="gray")
+            im.save(local)
+
+    env = _ScrollEnv()
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+
+    # Click #1 unchanged on frame "a"
+    r1 = await gui.act(env, "click", x_norm=290, y_norm=717)
+    assert not r1.is_error and r1.metadata["screen_changed"] is False
+
+    # Small scroll shifts screen slightly to frame "b"
+    env.frame = "b"
+    rs = await gui.act(env, "scroll", direction="down", amount=3)
+    assert not rs.is_error
+
+    # Click #2 unchanged on frame "b" near (290, 717)
+    r2 = await gui.act(env, "click", x_norm=292, y_norm=716)
+    assert not r2.is_error and r2.metadata["screen_changed"] is False
+
+    # Click #3 near (295, 715) must be hard-blocked despite prior scroll jitter
+    cmd_count = len(env.commands)
+    r3 = await gui.act(env, "click", x_norm=295, y_norm=715)
+    assert r3.is_error and r3.metadata["repeat_blocked"] is True
+    assert "Ctrl+w" in r3.output
+    assert len(env.commands) == cmd_count
+
+    # Major novel screen change (diff >= 5%) clears dead-region lock
+    env.frame = "c"
+    await gui.act(env, "screenshot")
+    r4 = await gui.act(env, "click", x_norm=290, y_norm=717)
+    assert not r4.is_error
+
+
+@pytest.mark.asyncio
+async def test_round2_post_escalation_oscillation_locks_repeated_region():
+    from PIL import ImageDraw
+
+    def _paint(path, rect, color):
+        im = Image.new("RGB", (1280, 800), (245, 245, 245))
+        ImageDraw.Draw(im).rectangle(rect, fill=color)
+        im.save(path)
+
+    class _OscEnv(_Round2Desktop):
+        def __init__(self):
+            super().__init__()
+            self.stage = "a"
+
+        async def download_file(self, remote, local):
+            if self.stage == "a":
+                _paint(local, (40, 40, 320, 260), (20, 80, 200))
+            elif self.stage == "b":
+                _paint(local, (420, 140, 920, 520), (200, 60, 40))
+            else:
+                _paint(local, (80, 420, 1180, 760), (30, 170, 90))
+
+    env = _OscEnv()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")  # a
+    env.stage = "b"
+    await gui.act(env, "click", x_norm=850, y_norm=700)  # b (novel)
+    env.stage = "a"
+    r1 = await gui.act(env, "click", x_norm=150, y_norm=700)  # a (revisit 1)
+    assert r1.metadata["oscillation_count"] == 1
+    env.stage = "b"
+    r2 = await gui.act(env, "click", x_norm=850, y_norm=700)  # b (revisit 2)
+    assert r2.metadata["oscillation_count"] == 2
+    env.stage = "a"
+    r3 = await gui.act(env, "click", x_norm=150, y_norm=700)  # a (revisit 3 -> escalated)
+    assert r3.metadata["oscillation_count"] == 3
+    assert r3.metadata["oscillation_loop_escalated"] is True
+
+    # 4th click on repeating cluster must be hard-blocked
+    cmd_count = len(env.commands)
+    r4 = await gui.act(env, "click", x_norm=850, y_norm=700)
+    assert r4.is_error and r4.metadata["repeat_blocked"] is True
+    assert len(env.commands) == cmd_count
+
+    # Clicking a different control to reach a novel screen succeeds and resets
+    env.stage = "c"
+    r5 = await gui.act(env, "click", x_norm=500, y_norm=300)
+    assert not r5.is_error and r5.metadata["oscillation_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_vision_pdf_render_cleans_up_tmp_on_cancellation_and_offline_msg():
+    import asyncio
+
+    cleaned: list[str] = []
+
+    class _CancelEnv:
+        async def exec(self, command: str, timeout_sec: int = 30) -> ExecResult:
+            if command.startswith("rm -f "):
+                cleaned.append(command)
+                return ExecResult(stdout="", stderr="", exit_code=0)
+            raise asyncio.CancelledError()
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            raise OSError("unexpected download")
+
+    with pytest.raises(asyncio.CancelledError):
+        await VisionTool().inspect_image(_CancelEnv(), "/app/files/doc.pdf", page=2)
+    assert len(cleaned) == 1
+    assert cleaned[0].startswith("rm -f /tmp/_vnpt_pdf_p2_") and cleaned[0].endswith(".png")
+
+    class _NoPdftoppmEnv:
+        async def exec(self, command: str, timeout_sec: int = 30) -> ExecResult:
+            return ExecResult(stdout="", stderr="pdftoppm: command not found", exit_code=127)
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            raise OSError("missing pdf")
+
+    res = await VisionTool().inspect_image(_NoPdftoppmEnv(), "/app/files/doc.pdf", page=1)
+    assert res.is_error
+    assert res.metadata["error_type"] == "missing_pdftoppm"
+    assert "install poppler-utils" not in res.output
+    assert "offline" in res.output.lower()
+
+
+def test_gui_tool_and_skill_have_no_task_specific_hardcoding():
+    from track2_harness.tools.skills import SkillStore
+
+    skill_text = SkillStore().load_skill("gui_navigation").output
+    assert "loại phép" not in skill_text.lower()
+    assert "ctrl+w" in skill_text.lower()
+    assert len(skill_text) < 2600
+
+    gui = UnifiedGuiTool(mode="http")
+    for turns in (0, 22):
+        gui._gui_turns = turns
+        gui._oscillation_count = 0
+        assert "loại phép" not in gui._next_step_hint().lower()
+    gui._gui_turns = 5
+    gui._oscillation_count = 2
+    hint = gui._next_step_hint()
+    assert "ctrl+w" in hint.lower()
+    assert "loại phép" not in hint.lower()
+
+
+@pytest.mark.asyncio
+async def test_http_repeated_ctrl_t_blocked_until_ctrl_w():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+
+    r1 = await gui.act(env, "key", key="ctrl+t")
+    assert not r1.is_error
+    assert gui._http_new_tab_count == 1
+
+    cmd_count = len(env.commands)
+    r2 = await gui.act(env, "key", key="ctrl+t")
+    assert r2.is_error
+    assert r2.metadata["repeat_blocked"] is True
+    assert r2.metadata["new_tab_blocked"] is True
+    assert "ctrl+w" in r2.output
+    assert len(env.commands) == cmd_count
+
+    rb = await gui.act(env, "batch", actions=[{"action": "key", "key": "ctrl+t"}])
+    assert rb.is_error
+    assert rb.metadata["stopped_reason"] == "repeat_blocked"
+    assert len(env.commands) == cmd_count
+
+    rw = await gui.act(env, "key", key="ctrl+w")
+    assert not rw.is_error
+    assert gui._http_new_tab_count == 0
+
+    r3 = await gui.act(env, "key", key="ctrl+t")
+    assert not r3.is_error
+    assert gui._http_new_tab_count == 1
+
+
+@pytest.mark.asyncio
+async def test_http_ctrl_s_save_shortcut_blocked_and_scroll_emits_hint():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+
+    cmd_count = len(env.commands)
+    rs = await gui.act(env, "key", key="ctrl+s")
+    assert rs.is_error
+    assert rs.metadata["repeat_blocked"] is True
+    assert rs.metadata["save_shortcut_blocked"] is True
+    assert len(env.commands) == cmd_count
+
+    rb = await gui.act(env, "batch", actions=[{"action": "key", "key": "ctrl+s"}])
+    assert rb.is_error
+    assert rb.metadata["stopped_reason"] == "repeat_blocked"
+    assert len(env.commands) == cmd_count
+
+    r_scroll = await gui.act(env, "scroll", direction="down", amount=3)
+    assert not r_scroll.is_error
+    assert "điều khoản" in r_scroll.output
+    assert "python3" in r_scroll.output
+    assert "Đã lưu đáp án" not in r_scroll.output
+
+    x11_env = _Round2Desktop()
+    x11_gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    await x11_gui.act(x11_env, "screenshot")
+    rx = await x11_gui.act(x11_env, "key", key="ctrl+s")
+    assert not rx.is_error
+
+
+@pytest.mark.asyncio
+async def test_round2_dead_region_lock_clears_on_large_scroll_and_revisited_tab():
+    from PIL import ImageDraw
+
+    def _paint(path, rect, color):
+        im = Image.new("RGB", (1280, 800), (245, 245, 245))
+        ImageDraw.Draw(im).rectangle(rect, fill=color)
+        im.save(path)
+
+    class _TabEnv(_Round2Desktop):
+        def __init__(self):
+            super().__init__()
+            self.stage = "tab1"
+
+        async def download_file(self, remote, local):
+            if self.stage == "tab1":
+                _paint(local, (40, 40, 460, 420), (20, 80, 200))
+            elif self.stage == "tab2":
+                _paint(local, (520, 120, 1200, 740), (200, 60, 40))
+            elif self.stage == "tab2_small_scroll":
+                im = Image.new("RGB", (1280, 800), (245, 245, 245))
+                d = ImageDraw.Draw(im)
+                d.rectangle((520, 120, 1200, 740), fill=(200, 60, 40))
+                d.rectangle((0, 0, 1280, 12), fill=(120, 120, 120))
+                im.save(local)
+            else:
+                _paint(local, (60, 360, 1220, 780), (30, 160, 90))
+
+    # Case 1: Revisited screen (ctrl+w returning to Tab 1 with diff >= 5%) clears dead-region lock
+    env = _TabEnv()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")  # tab1 enters history
+    env.stage = "tab2"
+    await gui.act(env, "click", x_norm=300, y_norm=300)  # open tab2
+    assert not (await gui.act(env, "click", x_norm=700, y_norm=500)).is_error
+    assert not (await gui.act(env, "click", x_norm=702, y_norm=501)).is_error
+    assert (await gui.act(env, "click", x_norm=701, y_norm=500)).metadata["repeat_blocked"] is True
+
+    # ctrl+w returns to previously visited tab1 (diff >> 5%) -> lock must clear
+    env.stage = "tab1"
+    rw = await gui.act(env, "key", key="ctrl+w")
+    assert not rw.is_error and rw.metadata["loop_detected"] is True
+    assert not (await gui.act(env, "click", x_norm=701, y_norm=500)).is_error
+
+    # Case 2: Large scroll (diff >= 10%) clears lock, while small scroll jitter keeps it
+    env2 = _TabEnv()
+    env2.stage = "tab2"
+    gui2 = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui2.act(env2, "screenshot")
+    await gui2.act(env2, "click", x_norm=700, y_norm=500)
+    env2.stage = "tab2_small_scroll"
+    await gui2.act(env2, "scroll", direction="down", amount=2)
+    await gui2.act(env2, "click", x_norm=702, y_norm=501)
+    assert (await gui2.act(env2, "click", x_norm=701, y_norm=500)).metadata["repeat_blocked"] is True
+
+    env2.stage = "tab2_large_scroll"
+    rs = await gui2.act(env2, "scroll", direction="down", amount=6)
+    assert not rs.is_error and rs.metadata["screen_diff_pct"] >= 10.0
+    assert not (await gui2.act(env2, "click", x_norm=701, y_norm=500)).is_error
+
+
+def test_select_turn_tier_routes_key_and_large_scroll_to_pro():
+    from track2_harness.agent import select_turn_tier
+
+    assert select_turn_tier(
+        step=4,
+        consecutive_errors=0,
+        repeated_call_streak=0,
+        last_finish_rejected=False,
+        gui_stuck_or_loop=False,
+        last_turn_had_gui_screenshot=True,
+        last_gui_action="key",
+    ) == ("pro", None)
+    assert select_turn_tier(
+        step=4,
+        consecutive_errors=0,
+        repeated_call_streak=0,
+        last_finish_rejected=False,
+        gui_stuck_or_loop=False,
+        last_turn_had_gui_screenshot=True,
+        last_gui_action="scroll",
+        last_gui_screen_diff_pct=15.0,
+    ) == ("pro", None)
+    assert select_turn_tier(
+        step=4,
+        consecutive_errors=0,
+        repeated_call_streak=0,
+        last_finish_rejected=False,
+        gui_stuck_or_loop=False,
+        last_turn_had_gui_screenshot=True,
+        last_gui_action="scroll",
+        last_gui_screen_diff_pct=14.9,
+    ) == ("swift", None)
+    for act in ("type_text", "wait"):
+        assert select_turn_tier(
+            step=4,
+            consecutive_errors=0,
+            repeated_call_streak=0,
+            last_finish_rejected=False,
+            gui_stuck_or_loop=False,
+            last_turn_had_gui_screenshot=True,
+            last_gui_action=act,
+        ) == ("swift", None)

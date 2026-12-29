@@ -2264,4 +2264,530 @@ async def test_gui_overlapping_zoom_loop_escalation_and_batch_limit_8(tmp_path: 
     assert "Too many consecutive zooms" in traj_text
 
 
+class _Round2Desktop:
+    def __init__(self):
+        self.commands = []
+        self.color = "white"
 
+    async def exec(self, command, **kwargs):
+        self.commands.append(command)
+        return ExecResult(stdout="200", stderr="", exit_code=0)
+
+    async def download_file(self, remote, local):
+        Image.new("RGB", (1280, 800), self.color).save(local)
+
+
+@pytest.mark.asyncio
+async def test_round2_repeat_guard():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+    click = dict(action="click", x_norm=310, y_norm=500)
+    for _ in range(2):
+        result = await gui.act(env, **click)
+        assert not result.is_error
+        if _ == 0:
+            assert "Xác nhận thao tác" in result.output and result.images
+        else:
+            assert result.metadata["duplicate_image_omitted"] and not result.images
+    await gui.act(env, "screenshot")
+    count = len(env.commands)
+    assert (await gui.act(env, "click", x_norm=315, y_norm=504)).is_error
+    assert (await gui.act(env, "batch", actions=[click])).is_error
+    assert len(env.commands) == count
+    assert not (await gui.act(env, "click", x_norm=800, y_norm=500)).is_error
+    env.color = "black"
+    await gui.act(env, "screenshot")
+    assert not (await gui.act(env, **click)).is_error
+
+
+@pytest.mark.asyncio
+async def test_round2_zoom_limit():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http")
+    for _ in range(3):
+        assert not (await gui.act(env, "zoom", crop_box=[10, 10, 250, 180])).is_error
+        await gui.act(env, "screenshot")
+    count = len(env.commands)
+    assert (await gui.act(env, "zoom", crop_box=[10, 10, 250, 180])).metadata["zoom_limit"]
+    assert len(env.commands) == count
+
+
+@pytest.mark.asyncio
+async def test_round2_oscillation():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+    for color, x in [("black", 100), ("white", 900)] * 2:
+        env.color = color
+        assert not (await gui.act(env, "click", x_norm=x, y_norm=400)).is_error
+    env.color = "black"
+    await gui.act(env, "click", x_norm=100, y_norm=400)
+    assert (await gui.act(env, "click", x_norm=900, y_norm=400)).metadata["repeat_blocked"]
+
+
+@pytest.mark.asyncio
+async def test_round2_failed_capture_cleanup():
+    class Failed(_Round2Desktop):
+        async def exec(self, command, **kwargs):
+            self.commands.append(command)
+            return ExecResult(stdout="", stderr="", exit_code=1)
+
+    env = Failed()
+    assert (await UnifiedGuiTool(mode="http").act(env, "screenshot")).is_error
+    assert env.commands[-1] == "rm -f /tmp/_shot.png"
+
+
+@pytest.mark.asyncio
+async def test_round2_slow_confirmation():
+    class Slow(_Round2Desktop):
+        captures = 0
+
+        async def download_file(self, remote, local):
+            self.captures += 1
+            if self.captures == 3:
+                self.color = "black"
+            await super().download_file(remote, local)
+
+    env = Slow()
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0.001)
+    await gui.act(env, "screenshot")
+    res = await gui.act(env, "click", x_norm=500, y_norm=500)
+    assert res.images and res.metadata["settle_retried"]
+    assert res.metadata["screen_changed"] and not gui._misses
+
+
+@pytest.mark.asyncio
+async def test_round2_small_notice():
+    class Notice(_Round2Desktop):
+        captures = 0
+
+        async def download_file(self, remote, local):
+            self.captures += 1
+            image = Image.new("RGB", (1280, 800), "white")
+            if self.captures == 3:
+                image.paste("green", (50, 50, 58, 56))
+            image.save(local)
+
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    env = Notice()
+    await gui.act(env, "screenshot")
+    for _ in range(2):
+        assert (await gui.act(env, "click", x_norm=100, y_norm=200)).images
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["x11", "http"])
+async def test_batch_stops_on_missing_frame(mode):
+    class Missing(_Round2Desktop):
+        async def download_file(self, remote, local):
+            raise OSError("missing frame")
+
+    env = Missing()
+    tool = UnifiedGuiTool(mode=mode)
+    result = await tool.act(env, "batch", actions=[
+        {"action": "click", "x_norm": 200, "y_norm": 300},
+        {"action": "key", "key": "Return"},
+    ])
+    assert result.is_error and not result.images
+    assert result.metadata["stopped_reason"] == "capture_failed"
+    assert result.metadata["executed_steps"] == result.metadata["skipped_steps"] == 1
+    assert not any("Return" in command for command in env.commands)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["x11", "http"])
+async def test_navigation_notes_stay_out_of_desktop(mode):
+    env = _Round2Desktop()
+    tool = UnifiedGuiTool(mode=mode)
+    for action in ("click", "scroll"):
+        result = await tool.act(env, action, x_norm=410, y_norm=500, text="NOTE_ONLY")
+        assert not result.is_error
+        assert "NOTE_ONLY" not in str(result.metadata)
+        assert "Đã lưu đáp án" not in result.output
+    assert not any("NOTE_ONLY" in command for command in env.commands)
+
+
+@pytest.mark.asyncio
+async def test_no_more_zoom_advice_after_budget():
+    env = _Round2Desktop()
+    tool = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await tool.act(env, "screenshot")
+    for left in (2, 1, 0):
+        result = await tool.act(env, "zoom", crop_box=[20, 40, 310, 170])
+        assert f"Zoom remaining: {left}" in result.output
+    for x in (300, 600):
+        result = await tool.act(env, "click", x_norm=x, y_norm=200)
+    assert "No zoom left" in result.output
+    assert "suggested_zoom_crop_box" not in result.metadata
+
+
+@pytest.mark.parametrize("action", ["type_text", "clear_and_type"])
+def test_x11_short_numeric_entry_avoids_clipboard(action):
+    for value in ("0027", "9,05", "9.05"):
+        cmd = build_x11_command(action, text=value)
+        assert "xclip" not in cmd and "xdotool type" in cmd
+        assert f"-- {value}" in cmd
+    for value in ("Mã 01", "2026/01", "1 234", "1'2", "0" * 25):
+        assert "xclip" in build_x11_command(action, text=value)
+
+
+@pytest.mark.asyncio
+async def test_http_click_key_cycle_redirects_then_resets():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+    for _ in range(2):
+        env.color = "black"
+        await gui.act(env, "click", x_norm=400, y_norm=300)
+        env.color = "white"
+        result = await gui.act(env, "key", key="Escape")
+    assert "Dừng chuỗi" in result.output
+    assert "Xác nhận thao tác" not in result.output
+    env.color = "green"
+    result = await gui.act(env, "click", x_norm=720, y_norm=800)
+    assert "Dừng chuỗi" not in result.output
+    assert "điều khoản" in result.output and result.images
+
+
+@pytest.mark.asyncio
+async def test_http_return_guard_allows_escape_and_changed_screen():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+    assert not (await gui.act(env, "key", key="Enter")).is_error
+    assert not (await gui.act(env, "batch", actions=[dict(action="key", key="Return")])).is_error
+    n = len(env.commands)
+    assert (await gui.act(env, "key", key="enter")).metadata["repeat_blocked"]
+    assert (await gui.act(env, "batch", actions=[dict(action="key", key="Return")])).is_error
+    assert len(env.commands) == n
+    env.color = "black"
+    assert not (await gui.act(env, "key", key="Escape")).is_error
+    assert not (await gui.act(env, "key", key="Return")).is_error
+
+
+@pytest.mark.asyncio
+async def test_http_budget_reminder_does_not_claim_completion():
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    gui._gui_turns = 21
+    res = await gui.act(_Round2Desktop(), "click", x_norm=125, y_norm=340)
+    assert "đầu ra" in res.output and "khi đủ" in res.output
+    assert res.images and "Đã lưu đáp án" not in res.output
+
+
+@pytest.mark.asyncio
+async def test_round2_dead_region_lock_survives_scroll_and_clears_on_page_change():
+    from PIL import ImageDraw
+
+    class _ScrollEnv(_Round2Desktop):
+        frame = "a"
+
+        async def download_file(self, remote, local):
+            im = Image.new("RGB", (1280, 800), "white" if self.frame != "c" else "black")
+            if self.frame == "b":
+                # Small scroll jitter (~1% diff) between unchanged clicks
+                ImageDraw.Draw(im).rectangle((0, 0, 1280, 12), fill="gray")
+            im.save(local)
+
+    env = _ScrollEnv()
+    gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+
+    # Click #1 unchanged on frame "a"
+    r1 = await gui.act(env, "click", x_norm=290, y_norm=717)
+    assert not r1.is_error and r1.metadata["screen_changed"] is False
+
+    # Small scroll shifts screen slightly to frame "b"
+    env.frame = "b"
+    rs = await gui.act(env, "scroll", direction="down", amount=3)
+    assert not rs.is_error
+
+    # Click #2 unchanged on frame "b" near (290, 717)
+    r2 = await gui.act(env, "click", x_norm=292, y_norm=716)
+    assert not r2.is_error and r2.metadata["screen_changed"] is False
+
+    # Click #3 near (295, 715) must be hard-blocked despite prior scroll jitter
+    cmd_count = len(env.commands)
+    r3 = await gui.act(env, "click", x_norm=295, y_norm=715)
+    assert r3.is_error and r3.metadata["repeat_blocked"] is True
+    assert "Ctrl+w" in r3.output
+    assert len(env.commands) == cmd_count
+
+    # Major novel screen change (diff >= 5%) clears dead-region lock
+    env.frame = "c"
+    await gui.act(env, "screenshot")
+    r4 = await gui.act(env, "click", x_norm=290, y_norm=717)
+    assert not r4.is_error
+
+
+@pytest.mark.asyncio
+async def test_round2_post_escalation_oscillation_locks_repeated_region():
+    from PIL import ImageDraw
+
+    def _paint(path, rect, color):
+        im = Image.new("RGB", (1280, 800), (245, 245, 245))
+        ImageDraw.Draw(im).rectangle(rect, fill=color)
+        im.save(path)
+
+    class _OscEnv(_Round2Desktop):
+        def __init__(self):
+            super().__init__()
+            self.stage = "a"
+
+        async def download_file(self, remote, local):
+            if self.stage == "a":
+                _paint(local, (40, 40, 320, 260), (20, 80, 200))
+            elif self.stage == "b":
+                _paint(local, (420, 140, 920, 520), (200, 60, 40))
+            else:
+                _paint(local, (80, 420, 1180, 760), (30, 170, 90))
+
+    env = _OscEnv()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")  # a
+    env.stage = "b"
+    await gui.act(env, "click", x_norm=850, y_norm=700)  # b (novel)
+    env.stage = "a"
+    r1 = await gui.act(env, "click", x_norm=150, y_norm=700)  # a (revisit 1)
+    assert r1.metadata["oscillation_count"] == 1
+    env.stage = "b"
+    r2 = await gui.act(env, "click", x_norm=850, y_norm=700)  # b (revisit 2)
+    assert r2.metadata["oscillation_count"] == 2
+    env.stage = "a"
+    r3 = await gui.act(env, "click", x_norm=150, y_norm=700)  # a (revisit 3 -> escalated)
+    assert r3.metadata["oscillation_count"] == 3
+    assert r3.metadata["oscillation_loop_escalated"] is True
+
+    # 4th click on repeating cluster must be hard-blocked
+    cmd_count = len(env.commands)
+    r4 = await gui.act(env, "click", x_norm=850, y_norm=700)
+    assert r4.is_error and r4.metadata["repeat_blocked"] is True
+    assert len(env.commands) == cmd_count
+
+    # Clicking a different control to reach a novel screen succeeds and resets
+    env.stage = "c"
+    r5 = await gui.act(env, "click", x_norm=500, y_norm=300)
+    assert not r5.is_error and r5.metadata["oscillation_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_vision_pdf_render_cleans_up_tmp_on_cancellation_and_offline_msg():
+    import asyncio
+
+    cleaned: list[str] = []
+
+    class _CancelEnv:
+        async def exec(self, command: str, timeout_sec: int = 30) -> ExecResult:
+            if command.startswith("rm -f "):
+                cleaned.append(command)
+                return ExecResult(stdout="", stderr="", exit_code=0)
+            raise asyncio.CancelledError()
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            raise OSError("unexpected download")
+
+    with pytest.raises(asyncio.CancelledError):
+        await VisionTool().inspect_image(_CancelEnv(), "/app/files/doc.pdf", page=2)
+    assert len(cleaned) == 1
+    assert cleaned[0].startswith("rm -f /tmp/_vnpt_pdf_p2_") and cleaned[0].endswith(".png")
+
+    class _NoPdftoppmEnv:
+        async def exec(self, command: str, timeout_sec: int = 30) -> ExecResult:
+            return ExecResult(stdout="", stderr="pdftoppm: command not found", exit_code=127)
+
+        async def download_file(self, remote_path: str, local_path: str) -> None:
+            raise OSError("missing pdf")
+
+    res = await VisionTool().inspect_image(_NoPdftoppmEnv(), "/app/files/doc.pdf", page=1)
+    assert res.is_error
+    assert res.metadata["error_type"] == "missing_pdftoppm"
+    assert "install poppler-utils" not in res.output
+    assert "offline" in res.output.lower()
+
+
+def test_gui_tool_and_skill_have_no_task_specific_hardcoding():
+    from track2_harness.tools.skills import SkillStore
+
+    skill_text = SkillStore().load_skill("gui_navigation").output
+    assert "loại phép" not in skill_text.lower()
+    assert "ctrl+w" in skill_text.lower()
+    assert len(skill_text) < 2600
+
+    gui = UnifiedGuiTool(mode="http")
+    for turns in (0, 22):
+        gui._gui_turns = turns
+        gui._oscillation_count = 0
+        assert "loại phép" not in gui._next_step_hint().lower()
+    gui._gui_turns = 5
+    gui._oscillation_count = 2
+    hint = gui._next_step_hint()
+    assert "ctrl+w" in hint.lower()
+    assert "loại phép" not in hint.lower()
+
+
+@pytest.mark.asyncio
+async def test_http_repeated_ctrl_t_blocked_until_ctrl_w():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+
+    r1 = await gui.act(env, "key", key="ctrl+t")
+    assert not r1.is_error
+    assert gui._http_new_tab_count == 1
+
+    cmd_count = len(env.commands)
+    r2 = await gui.act(env, "key", key="ctrl+t")
+    assert r2.is_error
+    assert r2.metadata["repeat_blocked"] is True
+    assert r2.metadata["new_tab_blocked"] is True
+    assert "ctrl+w" in r2.output
+    assert len(env.commands) == cmd_count
+
+    rb = await gui.act(env, "batch", actions=[{"action": "key", "key": "ctrl+t"}])
+    assert rb.is_error
+    assert rb.metadata["stopped_reason"] == "repeat_blocked"
+    assert len(env.commands) == cmd_count
+
+    rw = await gui.act(env, "key", key="ctrl+w")
+    assert not rw.is_error
+    assert gui._http_new_tab_count == 0
+
+    r3 = await gui.act(env, "key", key="ctrl+t")
+    assert not r3.is_error
+    assert gui._http_new_tab_count == 1
+
+
+@pytest.mark.asyncio
+async def test_http_ctrl_s_save_shortcut_blocked_and_scroll_emits_hint():
+    env = _Round2Desktop()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")
+
+    cmd_count = len(env.commands)
+    rs = await gui.act(env, "key", key="ctrl+s")
+    assert rs.is_error
+    assert rs.metadata["repeat_blocked"] is True
+    assert rs.metadata["save_shortcut_blocked"] is True
+    assert len(env.commands) == cmd_count
+
+    rb = await gui.act(env, "batch", actions=[{"action": "key", "key": "ctrl+s"}])
+    assert rb.is_error
+    assert rb.metadata["stopped_reason"] == "repeat_blocked"
+    assert len(env.commands) == cmd_count
+
+    r_scroll = await gui.act(env, "scroll", direction="down", amount=3)
+    assert not r_scroll.is_error
+    assert "điều khoản" in r_scroll.output
+    assert "python3" in r_scroll.output
+    assert "Đã lưu đáp án" not in r_scroll.output
+
+    x11_env = _Round2Desktop()
+    x11_gui = UnifiedGuiTool(mode="x11", settle_retry_delay_sec=0)
+    await x11_gui.act(x11_env, "screenshot")
+    rx = await x11_gui.act(x11_env, "key", key="ctrl+s")
+    assert not rx.is_error
+
+
+@pytest.mark.asyncio
+async def test_round2_dead_region_lock_clears_on_large_scroll_and_revisited_tab():
+    from PIL import ImageDraw
+
+    def _paint(path, rect, color):
+        im = Image.new("RGB", (1280, 800), (245, 245, 245))
+        ImageDraw.Draw(im).rectangle(rect, fill=color)
+        im.save(path)
+
+    class _TabEnv(_Round2Desktop):
+        def __init__(self):
+            super().__init__()
+            self.stage = "tab1"
+
+        async def download_file(self, remote, local):
+            if self.stage == "tab1":
+                _paint(local, (40, 40, 460, 420), (20, 80, 200))
+            elif self.stage == "tab2":
+                _paint(local, (520, 120, 1200, 740), (200, 60, 40))
+            elif self.stage == "tab2_small_scroll":
+                im = Image.new("RGB", (1280, 800), (245, 245, 245))
+                d = ImageDraw.Draw(im)
+                d.rectangle((520, 120, 1200, 740), fill=(200, 60, 40))
+                d.rectangle((0, 0, 1280, 12), fill=(120, 120, 120))
+                im.save(local)
+            else:
+                _paint(local, (60, 360, 1220, 780), (30, 160, 90))
+
+    # Case 1: Revisited screen (ctrl+w returning to Tab 1 with diff >= 5%) clears dead-region lock
+    env = _TabEnv()
+    gui = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui.act(env, "screenshot")  # tab1 enters history
+    env.stage = "tab2"
+    await gui.act(env, "click", x_norm=300, y_norm=300)  # open tab2
+    assert not (await gui.act(env, "click", x_norm=700, y_norm=500)).is_error
+    assert not (await gui.act(env, "click", x_norm=702, y_norm=501)).is_error
+    assert (await gui.act(env, "click", x_norm=701, y_norm=500)).metadata["repeat_blocked"] is True
+
+    # ctrl+w returns to previously visited tab1 (diff >> 5%) -> lock must clear
+    env.stage = "tab1"
+    rw = await gui.act(env, "key", key="ctrl+w")
+    assert not rw.is_error and rw.metadata["loop_detected"] is True
+    assert not (await gui.act(env, "click", x_norm=701, y_norm=500)).is_error
+
+    # Case 2: Large scroll (diff >= 10%) clears lock, while small scroll jitter keeps it
+    env2 = _TabEnv()
+    env2.stage = "tab2"
+    gui2 = UnifiedGuiTool(mode="http", settle_retry_delay_sec=0)
+    await gui2.act(env2, "screenshot")
+    await gui2.act(env2, "click", x_norm=700, y_norm=500)
+    env2.stage = "tab2_small_scroll"
+    await gui2.act(env2, "scroll", direction="down", amount=2)
+    await gui2.act(env2, "click", x_norm=702, y_norm=501)
+    assert (await gui2.act(env2, "click", x_norm=701, y_norm=500)).metadata["repeat_blocked"] is True
+
+    env2.stage = "tab2_large_scroll"
+    rs = await gui2.act(env2, "scroll", direction="down", amount=6)
+    assert not rs.is_error and rs.metadata["screen_diff_pct"] >= 10.0
+    assert not (await gui2.act(env2, "click", x_norm=701, y_norm=500)).is_error
+
+
+def test_select_turn_tier_routes_key_and_large_scroll_to_pro():
+    from track2_harness.agent import select_turn_tier
+
+    assert select_turn_tier(
+        step=4,
+        consecutive_errors=0,
+        repeated_call_streak=0,
+        last_finish_rejected=False,
+        gui_stuck_or_loop=False,
+        last_turn_had_gui_screenshot=True,
+        last_gui_action="key",
+    ) == ("pro", None)
+    assert select_turn_tier(
+        step=4,
+        consecutive_errors=0,
+        repeated_call_streak=0,
+        last_finish_rejected=False,
+        gui_stuck_or_loop=False,
+        last_turn_had_gui_screenshot=True,
+        last_gui_action="scroll",
+        last_gui_screen_diff_pct=15.0,
+    ) == ("pro", None)
+    assert select_turn_tier(
+        step=4,
+        consecutive_errors=0,
+        repeated_call_streak=0,
+        last_finish_rejected=False,
+        gui_stuck_or_loop=False,
+        last_turn_had_gui_screenshot=True,
+        last_gui_action="scroll",
+        last_gui_screen_diff_pct=14.9,
+    ) == ("swift", None)
+    for act in ("type_text", "wait"):
+        assert select_turn_tier(
+            step=4,
+            consecutive_errors=0,
+            repeated_call_streak=0,
+            last_finish_rejected=False,
+            gui_stuck_or_loop=False,
+            last_turn_had_gui_screenshot=True,
+            last_gui_action=act,
+        ) == ("swift", None)

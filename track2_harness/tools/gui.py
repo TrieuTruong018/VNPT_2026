@@ -26,6 +26,7 @@ Bằng chứng thực nghiệm (docs/baseline_and_probe_report.md):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import pathlib
 import re
@@ -134,13 +135,10 @@ def build_gui_action_spec(*, enable_batching: bool = True, max_batch_steps: int 
         "wait",
     ]
     description = (
-        "Tương tác màn hình desktop GUI (tự động hỗ trợ cả HTTP Desktop 1280x720 lẫn X11 DISPLAY=:99 1280x800). "
-        "QUY TẮC BẮT BUỘC: truyền tọa độ chuẩn hóa `x_norm`, `y_norm` trong khoảng **0..1000** (KHÔNG dùng pixel thô). "
-        "TUYỆT ĐỐI KHÔNG thoát ra `run_shell` để chạy `xdotool`, `import`, `scrot`, hay `curl http://gui.local:8000` — "
-        "mọi thao tác màn hình BẮT BUỘC đi qua `gui_action`. "
-        "Mẹo tăng tốc: để ghi đè ô nhập liệu trong 1 lượt duy nhất (an toàn cho cả Tkinter lẫn Chromium), "
-        "dùng `action='clear_and_type'` với `(x_norm, y_norm, text)` (hoặc `triple_click` để bôi đen dòng). "
-        "Lưu ý: `scroll` trên HTTP chỉ hỗ trợ `up`/`down` và tự clamp `amount` trong khoảng `1..10`."
+        "GUI_ONLY dùng gui_action, cấm run_shell/xdotool/curl gui.local:8000 để truy cập GUI. "
+        "click dùng x_norm,y_norm là hai số 0..1000. clear_and_type thêm text để ghi đè ô. "
+        "HTTP scroll up/down amount 1..10. Tối đa 3 zoom/task. Đọc ảnh trả về ngay. "
+        "Xác nhận bước hai nếu đúng yêu cầu, đủ bằng chứng và output thì finish_task ngay."
     )
     properties: dict[str, object] = {
         "action": {"type": "string", "enum": action_enum},
@@ -148,7 +146,10 @@ def build_gui_action_spec(*, enable_batching: bool = True, max_batch_steps: int 
         "y_norm": {"type": "number", "minimum": 0, "maximum": 1000},
         "end_x_norm": {"type": "number", "minimum": 0, "maximum": 1000},
         "end_y_norm": {"type": "number", "minimum": 0, "maximum": 1000},
-        "text": {"type": "string"},
+        "text": {"type": "string", "description": (
+            "Nội dung nhập. Với click/scroll, dùng để ghi ngắn dữ kiện vừa đọc vào lịch sử "
+            "trước khi chuyển trang, không gõ vào GUI. Không ghi bí mật."
+        )},
         "key": {"type": "string"},
         "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
         "amount": {"type": "integer", "default": 3},
@@ -185,9 +186,8 @@ def build_gui_action_spec(*, enable_batching: bool = True, max_batch_steps: int 
             ),
         }
         description += (
-            f" Có thể dùng `action='batch'` với `actions=[...]` (tối đa {limit} bước chắc ăn đang hiển thị rõ, "
-            "ví dụ điền nhiều ô `clear_and_type` trên cùng form): chạy tuần tự, tự dừng khẩn cấp khi gặp lỗi "
-            "hoặc màn hình không đổi bất thường, và chụp 1 screenshot sau cùng."
+            f" Ưu tiên batch với actions gồm ≤{limit} clear_and_type trên form đã rõ. "
+            "Chỉ thấy ảnh cuối, tách riêng Lưu/Xác nhận."
         )
     return ToolSpec(
         name="gui_action",
@@ -501,6 +501,13 @@ def _build_x11_paste_cmd(prefix: str, safe: str) -> str:
     )
 
 
+def _x11_input(prefix: str, text: str) -> str:
+    # Short numeric entries need no clipboard owner or Unicode key mapping.
+    if len(text) <= 24 and re.fullmatch(r"[0-9]+(?:[.,][0-9]+)?", text):
+        return f"{prefix}xdotool type --clearmodifiers --delay 25 -- {text}"
+    return _build_x11_paste_cmd(prefix, shlex.quote(text))
+
+
 def build_x11_command(
     action: str,
     *,
@@ -554,7 +561,7 @@ def build_x11_command(
             f"&& {prefix}xdotool key --clearmodifiers BackSpace"
         )
         if text:
-            steps.append(f"sleep 0.03 && ({_build_x11_paste_cmd(prefix, shlex.quote(text))})")
+            steps.append(f"sleep 0.03 && ({_x11_input(prefix, text)})")
         return " && ".join(steps)
     if action == "drag":
         if None in (x_norm, y_norm, end_x_norm, end_y_norm):
@@ -565,7 +572,7 @@ def build_x11_command(
     if action == "type_text":
         # Use clipboard paste with small settle delay to avoid X11 clipboard race; redirect
         # stdout/stderr so xclip's background clipboard owner does not keep exec pipes open.
-        return _build_x11_paste_cmd(prefix, shlex.quote(text or ""))
+        return _x11_input(prefix, text or "")
     if action == "key":
         return f"{prefix}xdotool key --clearmodifiers {shlex.quote(_normalize_x11_key(key or 'Return'))}"
     if action == "scroll":
@@ -764,6 +771,127 @@ class UnifiedGuiTool:
         self._consecutive_zooms: int = 0
         self._nav_click_clusters: list[dict[str, int]] = []
         self._lock = asyncio.Lock()
+        self._zoom_total = 0
+        self._refresh_after_wait = False
+        self._last_click_image: bytes | None = None
+        self._misses: list[tuple[bytes, tuple[int, int]]] = []
+        self._dead_region_misses: list[tuple[int, int]] = []
+        self._return_misses: list[bytes] = []
+        self._http_new_tab_count: int = 0
+        self._gui_turns = 0
+
+    def _repeat_new_tab(self, action: str, key: str | None) -> bool:
+        """Block repeated HTTP ctrl+t (opens blank new tabs instead of switching/closing)."""
+        return (
+            self.mode == "http"
+            and action == "key"
+            and _normalize_key_tokens(key or "") == ["ctrl", "t"]
+            and self._http_new_tab_count >= 1
+        )
+
+    def _track_http_tab_key(self, action: str, key: str | None) -> None:
+        if self.mode == "http" and action == "key":
+            toks = _normalize_key_tokens(key or "")
+            if toks == ["ctrl", "t"]:
+                self._http_new_tab_count += 1
+            elif toks == ["ctrl", "w"]:
+                self._http_new_tab_count = max(0, self._http_new_tab_count - 1)
+
+    def _blocked_http_save_shortcut(self, action: str, key: str | None) -> bool:
+        """Block HTTP ctrl+s (opens sidecar Save dialog whose files never reach the task container)."""
+        return (
+            self.mode == "http"
+            and action == "key"
+            and _normalize_key_tokens(key or "") == ["ctrl", "s"]
+        )
+
+    def _repeat_return(self, action, key, screen, *, after=None):
+        """Remember only HTTP Enter transitions with no new visual state."""
+        if (self.mode != "http" or action != "key" or screen is None
+                or _normalize_key_tokens(key or "") != ["Return"]):
+            return False
+        if after is not None:
+            if (compute_diff_pct(screen, after) < self.unchanged_threshold_pct
+                    or self._find_revisited_state(after) is not None):
+                self._return_misses.append(screen)
+                del self._return_misses[:-8]
+            return False
+        return sum(compute_diff_pct(old, screen) < self.unchanged_threshold_pct
+                   for old in self._return_misses) >= 2
+
+    def _locked_click(self, action, point, screen):
+        if action != "click" or point is None or screen is None:
+            return False
+        if (
+            sum(
+                abs(point[0] - xy[0]) <= 18 and abs(point[1] - xy[1]) <= 18
+                and compute_diff_pct(before, screen) < self.unchanged_threshold_pct
+                for before, xy in self._misses
+            )
+            >= 2
+        ):
+            return True
+        if (
+            sum(
+                abs(point[0] - xy[0]) <= 20 and abs(point[1] - xy[1]) <= 20
+                for xy in self._dead_region_misses
+            )
+            >= 2
+        ):
+            return True
+        if self._oscillation_count >= 3 and any(
+            c["count"] >= 2
+            and abs(point[0] - c["x_norm"]) <= 25
+            and abs(point[1] - c["y_norm"]) <= 25
+            for c in self._oscillation_clusters
+        ):
+            return True
+        return False
+
+    def _remember_click(self, action, point, before, after):
+        if action != "click" or point is None or before is None or after is None:
+            return
+        diff = compute_diff_pct(before, after)
+        revisited = self._find_revisited_state(after)
+        if diff < self.unchanged_threshold_pct or revisited is not None:
+            self._misses.append((before, point))
+            del self._misses[:-10]
+        if diff < self.unchanged_threshold_pct:
+            self._dead_region_misses.append(point)
+            del self._dead_region_misses[:-12]
+        elif revisited is None:
+            if diff >= 5.0:
+                self._dead_region_misses.clear()
+            else:
+                self._dead_region_misses = [
+                    xy for xy in self._dead_region_misses
+                    if abs(point[0] - xy[0]) > 20 or abs(point[1] - xy[1]) > 20
+                ]
+
+    _change_plan = (
+        "Repeated action blocked. Stop repeating this control/key. "
+        "Press Ctrl+w to close an extra tab, Escape to dismiss dialogs, "
+        "or use visible evidence already collected for the required output. "
+        "Never claim an unverified change."
+    )
+
+    def _next_step_hint(self) -> str:
+        # Never emit a success string that could be mistaken for screen evidence.
+        if self.mode == "http":
+            if self._gui_turns >= 22:
+                return (" | Đã ≥22 lượt GUI. Ghi ngay đầu ra yêu cầu từ dữ kiện đã kiểm chứng. "
+                        "Chỉ bổ sung mục thiếu, không lặp tải tệp. Kiểm tra lưu rồi finish_task khi đủ.")
+            if self._oscillation_count >= 2:
+                return (" | Dừng chuỗi lặp/đổi tab. Bấm Ctrl+w đóng tab phụ hoặc Escape thoát hộp thoại; "
+                        "chốt dữ kiện đã có để lập đầu ra. Không tự suy diễn.")
+            return (" | Trước khi bấm Duyệt/Từ chối/Gửi (không hoàn tác được): đối chiếu mã, điều khoản, "
+                    "chứng từ và dùng python3 kiểm tra mọi điều kiện định lượng (ngày/hạn mức/số dư). "
+                    "Sau xác nhận đọc trạng thái mới.")
+        if self._oscillation_count:
+            return (" | Trang có thể đã đọc. Dùng ghi chú text, chỉ tìm mục còn thiếu. "
+                    "Đủ dữ kiện → batch clear_and_type, kiểm tra rồi Lưu một lần.")
+        return (" | Xác nhận thao tác nếu đúng. Ghi text='trang, dữ kiện' trước khi chuyển; "
+                "đi một chiều, đủ trang + thấy báo lưu thành công → finish_task ngay.")
 
     def _record_screen_thumb(self, curr_thumb: bytes) -> None:
         """Append a distinct full-screen thumbnail to the bounded history window."""
@@ -806,6 +934,7 @@ class UnifiedGuiTool:
         metadata["repeated_regions"] = []
 
         if action == "wait":
+            self._refresh_after_wait = True
             if screen_changed:
                 self._record_screen_thumb(curr_thumb)
             self._last_screen_thumb = curr_thumb
@@ -844,14 +973,15 @@ class UnifiedGuiTool:
             metadata["no_progress_regions"] = _top_regions(self._no_progress_clusters)
             if self._unchanged_streak >= 2:
                 crop_hint = ""
-                if pointer_norm is not None:
+                if pointer_norm is not None and self._zoom_total < 3:
                     tx, ty = norm_to_screen_px(pointer_norm[0], pointer_norm[1], self.width, self.height)
                     suggested_crop = _derive_zoom_crop_box_from_px(tx, ty, self.width, self.height)
                     metadata["suggested_zoom_crop_box"] = suggested_crop
                     crop_hint = f" with crop_box={list(suggested_crop)}"
                 out_text += (
                     f" | WARN: screen unchanged x{self._unchanged_streak} ({diff_pct:.2f}%) — "
-                    f"strongly recommend action='zoom'{crop_hint} around target or trying Tab/Escape."
+                    + (f"try action='zoom'{crop_hint} or Tab/Escape." if self._zoom_total < 3
+                       else "No zoom left. Use Tab/Escape or a different control.")
                 )
             else:
                 out_text += (
@@ -885,6 +1015,11 @@ class UnifiedGuiTool:
             )
         else:
             nav_cluster = None
+
+        if (action != "scroll" and diff_pct >= 5.0) or (
+            action == "scroll" and diff_pct >= 10.0
+        ):
+            self._dead_region_misses.clear()
 
         if revisited is not None:
             self._oscillation_count += 1
@@ -923,14 +1058,14 @@ class UnifiedGuiTool:
                     f" | WARN: oscillation loop ESCALATED x{self._oscillation_count} "
                     f"(revisited state from {revisited} steps ago) — {region_note}"
                     "Switch strategy now: use search/filter input, press Ctrl+F, "
-                    "scroll the main list/table, action='zoom' to inspect button labels, "
+                    "scroll the main list/table, use data from the pages already read, "
                     "or switch to a different tab/section."
                 )
             elif self._oscillation_count >= 2:
                 out_text += (
                     f" | WARN: oscillation loop detected x{self._oscillation_count} "
                     f"(revisited state from {revisited} steps ago) — break the loop: "
-                    "try action='zoom', scroll, keyboard navigation (Tab/Escape), or a different control."
+                    "use already read values, Tab/Escape or a different control."
                 )
             else:
                 out_text += (
@@ -969,8 +1104,13 @@ class UnifiedGuiTool:
     ) -> tuple[ImagePayload | None, tuple[int, int] | None, bytes | None, str | None]:
         """Capture current desktop screenshot via HTTP/X11, encode on host, and never leak base64."""
         cmd = build_screenshot_command(self.mode, self.screenshot_remote_path)
-        res = await env.exec(cmd, timeout_sec=15)
+        try:
+            res = await env.exec(cmd, timeout_sec=15)
+        except BaseException:
+            await self._cleanup_shot(env)
+            raise
         if res.exit_code != 0:
+            await self._cleanup_shot(env)
             detail = (res.stderr or res.stdout or "").strip()
             msg = f"screenshot command failed (exit={res.exit_code}): {detail}".strip()
             if self.mode == "x11":
@@ -988,10 +1128,7 @@ class UnifiedGuiTool:
                 return None, None, None, msg
             finally:
                 # Round 2 --read-only / 4 GB RAM hygiene: always remove temp screenshot inside container.
-                try:
-                    await env.exec(f"rm -f {shlex.quote(self.screenshot_remote_path)}", timeout_sec=10)
-                except Exception:
-                    pass
+                await self._cleanup_shot(env)
 
             try:
                 with Image.open(local_file) as raw:
@@ -1020,6 +1157,12 @@ class UnifiedGuiTool:
                 return None, None, None, f"invalid screenshot image: {exc}"
 
         return payload, (orig_w, orig_h), curr_thumb, None
+
+    async def _cleanup_shot(self, env: EnvAdapter) -> None:
+        try:
+            await env.exec(f"rm -f {shlex.quote(self.screenshot_remote_path)}", timeout_sec=10)
+        except Exception:
+            pass
 
     async def _execute_single_mutating_action(
         self,
@@ -1298,6 +1441,12 @@ class UnifiedGuiTool:
                 if sub_action in _POINTER_ACTIONS
                 else None
             )
+            if (self._locked_click(sub_action, ptr_norm, step_prev_thumb)
+                    or self._repeat_return(sub_action, spec.get("key"), step_prev_thumb)
+                    or self._repeat_new_tab(sub_action, spec.get("key"))
+                    or self._blocked_http_save_shortcut(sub_action, spec.get("key"))):
+                stopped_reason, failed_step = "repeat_blocked", idx
+                break
             if idx > 1 and self.batch_step_delay_sec > 0:
                 await asyncio.sleep(self.batch_step_delay_sec)
             step_failed, step_out, step_meta = await self._execute_single_mutating_action(
@@ -1335,6 +1484,7 @@ class UnifiedGuiTool:
                 break
 
             completed_steps = idx
+            self._track_http_tab_key(sub_action, spec.get("key"))
             step_tokens.append(f"{idx}:{sub_action}=ok")
             step_entry: dict[str, object] = {"step": idx, "action": sub_action, "ok": True}
 
@@ -1344,6 +1494,16 @@ class UnifiedGuiTool:
                 crop_box=None,
             )
             last_shot, last_size, last_thumb, last_shot_err = shot, shot_size, curr_thumb, shot_err
+            if shot is None:
+                # A click may have triggered a confirmation. Do not replay it or
+                # send the rest of a sequence without an intermediate frame.
+                step_entry["screenshot_captured"] = False
+                step_results.append(step_entry)
+                stopped_reason = "capture_failed"
+                self._last_screen_thumb = None
+                break
+            self._remember_click(sub_action, ptr_norm, step_prev_thumb, curr_thumb)
+            self._repeat_return(sub_action, spec.get("key"), step_prev_thumb, after=curr_thumb)
 
             if sub_action != "wait" and step_prev_thumb is not None and curr_thumb is not None:
                 step_diff = compute_diff_pct(step_prev_thumb, curr_thumb)
@@ -1406,6 +1566,14 @@ class UnifiedGuiTool:
             status_part += f" | skipped={skipped_steps} remaining step(s)."
 
         out_text = f"[gui {self.mode} batch] {status_part}"
+        if stopped_reason == "capture_failed":
+            out_text += f" | skipped={skipped_steps}. Take a screenshot before continuing. Do not replay."
+        if stopped_reason == "repeat_blocked":
+            out_text += " | " + self._change_plan
+            if not executed_steps:
+                return ToolResult(output=out_text, is_error=True, metadata=metadata)
+        elif last_shot is not None:
+            out_text += self._next_step_hint()
         if last_shot is not None:
             sw, sh = last_size or (self.width, self.height)
             metadata["screenshot_captured"] = True
@@ -1438,7 +1606,7 @@ class UnifiedGuiTool:
             return ToolResult(
                 output=out_text,
                 images=(last_shot,),
-                is_error=(stopped_reason == "step_error"),
+                is_error=stopped_reason in ("step_error", "repeat_blocked"),
                 metadata=metadata,
             )
 
@@ -1447,7 +1615,7 @@ class UnifiedGuiTool:
         return ToolResult(
             output=f"{out_text} | screenshot_unavailable: {last_shot_err}",
             images=(),
-            is_error=(stopped_reason == "step_error"),
+            is_error=True,
             metadata=metadata,
         )
 
@@ -1469,12 +1637,17 @@ class UnifiedGuiTool:
         enhance: Literal["none", "auto", "red_stamp"] = "none",
     ) -> ToolResult:
         async with self._lock:
+            self._gui_turns += 1
+            if action not in ("click", "zoom"):
+                self._refresh_after_wait = False
+            if action != "click":
+                self._last_click_image = None
             return await self._act_unlocked(
                 env,
                 action,
                 x_norm=x_norm,
                 y_norm=y_norm,
-                text=text,
+                text=None if action in ("click", "scroll") else text,
                 key=key,
                 direction=direction,
                 amount=amount,
@@ -1535,6 +1708,11 @@ class UnifiedGuiTool:
                     metadata={"mode": self.mode, "action": "screenshot"},
                 )
             if curr_thumb is not None:
+                if (
+                    self._last_screen_thumb is not None
+                    and compute_diff_pct(self._last_screen_thumb, curr_thumb) >= 5.0
+                ):
+                    self._dead_region_misses.clear()
                 self._record_screen_thumb(curr_thumb)
             self._last_screen_thumb = curr_thumb
             self._unchanged_streak = 0
@@ -1561,6 +1739,11 @@ class UnifiedGuiTool:
             )
 
         if action == "zoom":
+            if self._zoom_total >= 3:
+                return ToolResult(
+                    output="Zoom limit reached. Use the previous image, scroll or Tab. Escape unwanted Save dialogs.",
+                    is_error=True, metadata={"action": "zoom", "zoom_limit": True, "mode": self.mode},
+                )
             if norm_crop is None:
                 if x_norm is not None and y_norm is not None:
                     norm_crop = _derive_zoom_crop_box(x_norm, y_norm, self.width, self.height)
@@ -1591,6 +1774,7 @@ class UnifiedGuiTool:
                 )
             self._unchanged_streak = 0
             self._consecutive_zooms += 1
+            self._zoom_total += 1
             zoom_key = (norm_crop, enh)
             repeated_zoom = any(
                 prev_enh == enh and _boxes_overlap_ratio(norm_crop, prev_box) >= 0.45
@@ -1605,12 +1789,14 @@ class UnifiedGuiTool:
             out_msg = (
                 f"[gui {self.mode} zoom] {payload.width}x{payload.height} "
                 f"(screen={sw}x{sh}, crop_box={list(payload.crop_box) if payload.crop_box else None}, enhance={enh}). "
-                "Pass this crop_box back when clicking in the zoomed view."
+                f"Pass this crop_box back when clicking in the zoomed view. Zoom remaining: {3 - self._zoom_total}."
             )
+            if self._zoom_total == 3:
+                out_msg += " No more zoom. Use the visible data or navigate in the app."
             if repeated_zoom:
                 out_msg += (
                     " | WARN: repeated zoom on same/overlapping crop_box — you already received this crop; "
-                    "do NOT zoom this region again. Broaden crop_box, move to the next page/item, or proceed."
+                    "do NOT zoom this region again. Use the visible data or move to the next page/item."
                 )
             if zoom_loop_escalated:
                 out_msg += (
@@ -1621,7 +1807,7 @@ class UnifiedGuiTool:
             if (repeated_zoom or zoom_loop_escalated) and crop_h < 35:
                 out_msg += (
                     " Tip: Cropping a tiny strip (<35px tall) cannot invent missing pixels — "
-                    "click an in-app Zoom+/Phóng to button or take ONE broader crop (e.g. 400x250px) "
+                    "click an in-app Zoom+/Phóng to button for a larger view "
                     "instead of slicing line-by-line."
                 )
             return ToolResult(
@@ -1647,6 +1833,67 @@ class UnifiedGuiTool:
             if action in _POINTER_ACTIONS
             else None
         )
+        refresh = self._refresh_after_wait
+        self._refresh_after_wait = False
+        if self._blocked_http_save_shortcut(action, key):
+            return ToolResult(
+                output=(
+                    "Blocked ctrl+s on HTTP GUI: files saved in the gui.local browser NEVER appear "
+                    "in the task container. Read PDFs/attachments directly in the browser tab "
+                    "(scroll or in-app zoom) instead of saving."
+                ),
+                is_error=True,
+                metadata={
+                    "mode": self.mode,
+                    "action": action,
+                    "repeat_blocked": True,
+                    "save_shortcut_blocked": True,
+                    "screen_changed": None,
+                    "screen_diff_pct": None,
+                    "unchanged_streak": self._unchanged_streak,
+                },
+            )
+        if self._repeat_new_tab(action, key):
+            return ToolResult(
+                output=(
+                    "Blocked repeated ctrl+t (opens a blank new tab, NOT closing/switching tabs). "
+                    "Press ctrl+w to close a sub-tab, ctrl+tab to switch tabs, or Home/scroll up "
+                    "to find links on the current page."
+                ),
+                is_error=True,
+                metadata={
+                    "mode": self.mode,
+                    "action": action,
+                    "repeat_blocked": True,
+                    "new_tab_blocked": True,
+                    "screen_changed": None,
+                    "screen_diff_pct": None,
+                    "unchanged_streak": self._unchanged_streak,
+                },
+            )
+        if (self._locked_click(action, pointer_norm, self._last_screen_thumb)
+                or self._repeat_return(action, key, self._last_screen_thumb)):
+            meta = {"mode": self.mode, "action": action, "repeat_blocked": True,
+                    "screen_changed": None, "screen_diff_pct": None,
+                    "unchanged_streak": self._unchanged_streak}
+            if refresh:
+                # A delayed dialog can replace the old target. Observe without clicking it.
+                shot, _, thumb, err = await self._capture_screenshot(env, action_label="retry_check")
+                if not err and shot is not None and thumb is not None and self._last_screen_thumb is not None:
+                    diff = compute_diff_pct(self._last_screen_thumb, thumb)
+                    changed = diff >= self.unchanged_threshold_pct
+                    meta.update(screen_changed=changed, screen_diff_pct=round(diff, 4))
+                    if changed:
+                        self._unchanged_streak = 0
+                        self._dead_region_misses.clear()
+                        self._last_screen_thumb = thumb
+                        self._record_screen_thumb(thumb)
+                        self._recent_zoom_boxes.clear()
+                        self._consecutive_zooms = 0
+                        meta["unchanged_streak"] = 0
+                        return ToolResult(output="Screen changed after wait. Click skipped. Verify new screen.",
+                                          images=(shot,), is_error=True, metadata=meta)
+            return ToolResult(output=self._change_plan, is_error=True, metadata=meta)
         try:
             action_failed, action_out, metadata = await self._execute_single_mutating_action(
                 env,
@@ -1712,6 +1959,10 @@ class UnifiedGuiTool:
                 else:
                     metadata["settle_retried"] = False
 
+                if not action_failed:
+                    self._remember_click(action, pointer_norm, prev_thumb, curr_thumb)
+                    self._repeat_return(action, key, prev_thumb, after=curr_thumb)
+                    self._track_http_tab_key(action, key)
                 out_text = self._apply_screen_feedback(
                     action=action,
                     out_text=out_text,
@@ -1722,6 +1973,8 @@ class UnifiedGuiTool:
                     pointer_norm=pointer_norm,
                 )
             else:
+                if not action_failed:
+                    self._track_http_tab_key(action, key)
                 if curr_thumb is not None:
                     self._record_screen_thumb(curr_thumb)
                     self._last_screen_thumb = curr_thumb
@@ -1737,14 +1990,30 @@ class UnifiedGuiTool:
                 metadata["repeated_regions"] = []
                 metadata["no_progress_regions"] = _top_regions(self._no_progress_clusters)
 
+            omit_duplicate = False
+            if action == "click" and not action_failed:
+                digest = hashlib.sha256(shot.base64_data.encode("ascii")).digest()
+                omit_duplicate = self._unchanged_streak >= 2 and digest == self._last_click_image
+                self._last_click_image = None if omit_duplicate else digest
+            else:
+                self._last_click_image = None
+            if omit_duplicate:
+                metadata["duplicate_image_omitted"] = True
+                out_text += " | Identical image omitted. Use previous frame."
+            elif (
+                action in ("click", "key")
+                or (self.mode == "http" and action == "scroll")
+            ) and not action_failed:
+                out_text += self._next_step_hint()
             return ToolResult(
                 output=out_text,
-                images=(shot,),
+                images=() if omit_duplicate else (shot,),
                 is_error=action_failed,
                 metadata=metadata,
             )
 
         metadata["screenshot_captured"] = False
+        self._last_click_image = None
         metadata["screenshot_error"] = shot_err
         return ToolResult(
             output=f"{action_out} | screenshot_unavailable: {shot_err}",

@@ -2342,7 +2342,7 @@ def test_w3_graceful_deadline_exit_and_honest_error_bubbling(
 
 def test_w3_gui_fast_routing_unit_and_loop(tmp_path: pathlib.Path, mock_env: Any):
     # Pure select_turn_tier checks
-    for fast_act in ("scroll", "key", "type_text", "wait"):
+    for fast_act in ("scroll", "type_text", "wait"):
         assert select_turn_tier(
             step=3,
             consecutive_errors=0,
@@ -2356,6 +2356,7 @@ def test_w3_gui_fast_routing_unit_and_loop(tmp_path: pathlib.Path, mock_env: Any
     for precision_act in (
         "screenshot",
         "zoom",
+        "key",
         "click",
         "double_click",
         "drag",
@@ -2372,6 +2373,27 @@ def test_w3_gui_fast_routing_unit_and_loop(tmp_path: pathlib.Path, mock_env: Any
             last_turn_had_gui_screenshot=True,
             last_gui_action=precision_act,
         ) == ("pro", None), precision_act
+
+    assert select_turn_tier(
+        step=3,
+        consecutive_errors=0,
+        repeated_call_streak=0,
+        last_finish_rejected=False,
+        gui_stuck_or_loop=False,
+        last_turn_had_gui_screenshot=True,
+        last_gui_action="scroll",
+        last_gui_screen_diff_pct=15.0,
+    ) == ("pro", None)
+    assert select_turn_tier(
+        step=3,
+        consecutive_errors=0,
+        repeated_call_streak=0,
+        last_finish_rejected=False,
+        gui_stuck_or_loop=False,
+        last_turn_had_gui_screenshot=True,
+        last_gui_action="scroll",
+        last_gui_screen_diff_pct=14.9,
+    ) == ("swift", None)
 
     # Escalation conditions always override fast-routing to pro/medium
     assert select_turn_tier(

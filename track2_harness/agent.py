@@ -197,7 +197,7 @@ _SHELL_STALL_RE = re.compile(
     r"|Could not resolve host",
     re.IGNORECASE,
 )
-_FAST_GUI_ACTIONS = frozenset({"scroll", "key", "type_text", "wait"})
+_FAST_GUI_ACTIONS = frozenset({"scroll", "type_text", "wait"})
 _CURL_DATA_FLAGS = frozenset(
     {
         "-d",
@@ -757,6 +757,7 @@ def select_turn_tier(
     gui_stuck_or_loop: bool,
     last_turn_had_gui_screenshot: bool,
     last_gui_action: str | None = None,
+    last_gui_screen_diff_pct: float | None = None,
 ) -> tuple[ModelTier, str | None]:
     """Deterministic selective routing across `v-pro` and `v-swift`."""
     if step == 1:
@@ -770,6 +771,10 @@ def select_turn_tier(
         return ("pro", "medium")
     if last_turn_had_gui_screenshot:
         norm_action = last_gui_action.strip().lower() if isinstance(last_gui_action, str) else ""
+        if norm_action == "scroll" and (
+            last_gui_screen_diff_pct is not None and float(last_gui_screen_diff_pct) >= 15.0
+        ):
+            return ("pro", None)
         if norm_action in _FAST_GUI_ACTIONS:
             return ("swift", None)
         return ("pro", None)
@@ -1296,6 +1301,7 @@ class VNPTAgent(BaseAgent):
             gui_stuck_or_loop = False
             last_turn_had_gui_screenshot = False
             last_gui_action: str | None = None
+            last_gui_screen_diff_pct: float | None = None
             executed_mutations: list[str] = []
             executed_mutations_total = 0
             empty_nudges = 0
@@ -1440,6 +1446,7 @@ class VNPTAgent(BaseAgent):
                     gui_stuck_or_loop=gui_stuck_or_loop,
                     last_turn_had_gui_screenshot=last_turn_had_gui_screenshot,
                     last_gui_action=last_gui_action,
+                    last_gui_screen_diff_pct=last_gui_screen_diff_pct,
                 )
                 active_sticky_mode: str | None = None
                 if sticky_pro_turns_left > 0:
@@ -1726,6 +1733,7 @@ class VNPTAgent(BaseAgent):
                 gui_stuck_or_loop = False
                 last_turn_had_gui_screenshot = False
                 last_gui_action = None
+                last_gui_screen_diff_pct = None
                 pre_commit_held_this_turn = False
                 pre_finish_held_this_turn = False
                 turn_call_sigs: list[str] = []
@@ -1767,6 +1775,7 @@ class VNPTAgent(BaseAgent):
                 async def _execute_one_tool(item: ToolCallItem) -> ToolResult:
                     nonlocal finished, finish_rejections, last_finish_rejected
                     nonlocal gui_stuck_or_loop, last_turn_had_gui_screenshot, last_gui_action
+                    nonlocal last_gui_screen_diff_pct
                     nonlocal force_pro_next
                     nonlocal pre_commit_hold_used, pre_commit_held_this_turn
                     nonlocal pre_finish_audit_used, pre_finish_held_this_turn
@@ -2031,6 +2040,13 @@ class VNPTAgent(BaseAgent):
                                 if res.images:
                                     last_turn_had_gui_screenshot = True
                                     last_gui_action = str(args.get("action", "")).strip().lower() or None
+                                    raw_diff = res.metadata.get("screen_diff_pct")
+                                    last_gui_screen_diff_pct = (
+                                        float(raw_diff)
+                                        if isinstance(raw_diff, (int, float))
+                                        and not isinstance(raw_diff, bool)
+                                        else None
+                                    )
                         elif fname == "load_skill":
                             res = skill_store.load_skill(str(args.get("name", "")))
                         elif fname == "finish_task":

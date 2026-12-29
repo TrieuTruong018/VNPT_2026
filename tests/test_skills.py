@@ -263,19 +263,32 @@ def test_gui_handwriting_and_policy_skills_runtime_and_guardrails():
     exec(compile(_extract_python_blocks(hw_text)[0], "handwriting_and_stamps.md", "exec"), hw_ns)
     assert hw_ns["reconcile_invoice_total"]([(2, 10000), (3, 5000)], vat_rate=0.1) == 38500
 
-    # policy_compliance_audit.md: PinnedFacts + per-record require_fields + ValueError under python -O + verify_write
+    # policy_compliance_audit.md: PinnedFacts + parse_date/is_after + per-record require_fields + ValueError under python -O + verify_write
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
     assert "RubricRefine" in policy_text and "Code-as-Auditor" in policy_text
     assert "PinnedFacts" in policy_text and "MET" in policy_text and "NOT MET" in policy_text
     assert "KHONG_DU_DU_LIEU" in policy_text
+    assert "/tmp/facts.json" in policy_text and "SUSPICIOUSLY_EMPTY_JSON" in policy_text
     py_blocks = _extract_python_blocks(policy_text)
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "policy_compliance_audit.md", "exec"), ns)
+    parse_date = ns["parse_date"]
+    is_after = ns["is_after"]
     require_fields = ns["require_fields"]
     has_overlap = ns["has_overlap"]
     evaluate_checks = ns["evaluate_checks"]
     assert_compliant = ns["assert_compliant"]
     verify_write = ns["verify_write"]
+
+    # Safe date normalization: None / empty / bad format must never raise TypeError
+    assert parse_date(None) is None and parse_date("") is None and parse_date("invalid") is None
+    assert str(parse_date("2026-05-10")) == "2026-05-10"
+    assert str(parse_date("10/05/2026")) == "2026-05-10"
+    assert str(parse_date("10-05-2026")) == "2026-05-10"
+    assert is_after(None, "2026-05-01") is False
+    assert is_after("2026-05-01", None) is False
+    assert is_after("2026-05-10", "2026-05-01") is True
+    assert is_after("01/05/2026", "2026-05-10") is False
 
     assert require_fields([{"id": "1", "amount": "100"}], ["id", "amount"]) == (True, [])
     assert require_fields(
@@ -403,7 +416,12 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "dừng lặp và đổi chiến lược" in BASE_SYSTEM_PROMPT
     assert "sắp hết thời gian" in BASE_SYSTEM_PROMPT and "deadline" in BASE_SYSTEM_PROMPT
     assert "kiểm tra định dạng" in BASE_SYSTEM_PROMPT
+    assert "policy_compliance_audit" in BASE_SYSTEM_PROMPT and "pdf_vietnamese_legacy" in BASE_SYSTEM_PROMPT
+    assert "excel_libreoffice" in BASE_SYSTEM_PROMPT and "handwriting_and_stamps" in BASE_SYSTEM_PROMPT
     assert len(BASE_SYSTEM_PROMPT) < 3800, f"BASE_SYSTEM_PROMPT too long: {len(BASE_SYSTEM_PROMPT)}"
     assert "policy.pdf" in prompt
+    assert "Skills có thể nạp qua `load_skill`:" in prompt
     for name in EXPECTED_SKILLS:
-        assert name in prompt
+        assert f"- {name}:" in prompt
+    empty_prompt = build_initial_user_prompt("Đọc báo cáo", info, [])
+    assert "(none)" in empty_prompt

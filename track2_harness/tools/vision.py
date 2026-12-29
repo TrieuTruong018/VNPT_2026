@@ -413,7 +413,14 @@ class VisionTool:
                     f"pdftoppm -png -r 150 -f {page_num} -l {page_num} -singlefile "
                     f"{shlex.quote(path)} {shlex.quote(tmp_prefix)}"
                 )
-                res = await env.exec(cmd, timeout_sec=30)
+                try:
+                    res = await env.exec(cmd, timeout_sec=30)
+                except BaseException:
+                    try:
+                        await env.exec(f"rm -f {shlex.quote(f'{tmp_prefix}.png')}", timeout_sec=10)
+                    except Exception:
+                        pass
+                    raise
                 if res.exit_code != 0:
                     err_detail = (res.stderr or res.stdout or "").strip()
                     if _is_missing_pdftoppm(res.exit_code, err_detail):
@@ -437,7 +444,7 @@ class VisionTool:
                             return ToolResult(
                                 output=(
                                     f"pdftoppm is missing in container; cannot render PDF page {page_num} of {path}. "
-                                    f"Fallback: extract text with pdftotext/pypdf or install poppler-utils. "
+                                    f"Fallback: extract text with pdftotext/pypdf or inspect rendered image files (offline container). "
                                     f"Detail: {err_detail}.{extra}"
                                 ).strip(),
                                 is_error=True,

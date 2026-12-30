@@ -1,15 +1,15 @@
 # Skill: `web_cookie_erp` — `webdoc` & Diệt `http_404`
 
-Dùng **`webdoc`** (`/tmp/.vnpt_web`: tự gửi `Cookie`, KHÔNG cần `cat /app/.session`; tự phân trang `rows()`, xác nhận 2 bước & chống trùng `send()`).
+Dùng **`webdoc`** (`/tmp/.vnpt_web`: tự gửi `Cookie`, KHÔNG `cat /app/.session`; tự phân trang `rows()`, xác nhận 2 bước & chống trùng `send()`).
 
 ```python
 from webdoc import get, rows, send
 
-# 1) Gom đọc toàn bộ hộp thư/bảng + tải hết đính kèm xuống /tmp/ trong 1 script:
+# Gom đọc hộp thư/bảng + tải đính kèm xuống /tmp/ trong 1 script:
 # for r in rows("http://mail.local:8080/"):
 #     t = get(r["link"])
-#     for label, href in t.links.items():
-#         if any(href.lower().endswith(e) for e in (".pdf",".png",".jpg",".csv",".xlsx",".docx")):
+#     for _, href in t.links.items():
+#         if href.lower().endswith((".pdf",".png",".jpg",".csv",".xlsx",".docx")):
 #             open(f"/tmp/{href.rsplit('/',1)[-1]}", "wb").write(get(href).body)
 
 def crawl_json(url: str, limit: int = 50, max_pages: int = 50) -> list[dict]:
@@ -32,5 +32,5 @@ def crawl_json(url: str, limit: int = 50, max_pages: int = 50) -> list[dict]:
     return out
 ```
 
-1. **Diệt lặp `http_404`:** URL `404` chỉ thử 1 lần; lấy link thật từ `t.links`, `t.forms`, `[API thật]`, hoặc `get(".../assets/app.js")`. `401/403` là lỗi `Cookie` (dùng `webdoc` đúng origin), không phải sai URL.
-2. **Ảnh từ web & Form ghi (`g=0`):** Lưu ảnh/PDF từ web xuống `/tmp/` (`get(url).body`) rồi mới gọi `inspect_image(path="/tmp/...")` (cấm truyền URL web vào `inspect_image`). Luôn đọc `t.forms` trước khi `send(url, data, method="POST")`; đảm bảo khớp 100% `total`, thiếu trả `KHONG_DU_DU_LIEU`; mail đúng `recipient`/`in_reply_to`.
+1. **Diệt `404` & `POST` an toàn:** `GET` `404` chỉ thử 1 lần, lấy link thật từ `t.links`/`t.forms`/`[API thật]`/`/assets/app.js`; `401/403` là lỗi `Cookie`. **`404` khi `POST` là thiếu ô ẩn** — luôn gửi đủ `{**form, ...}` từ `t.forms`. Luôn gửi **1 bản ghi thật** xác nhận `ĐÃ LƯU` rồi mới chạy vòng lặp (`g=0`).
+2. **Thư & ảnh web:** `"thư gốc"` là thư mở đầu luồng (kiểm đúng `recipient`/`in_reply_to`). Lưu ảnh/PDF web xuống `/tmp/` (`get(url).body`) rồi mới gọi `inspect_image(path="/tmp/...")`; đối chiếu khớp 100% `total`, thiếu trả `KHONG_DU_DU_LIEU`.

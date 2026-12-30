@@ -97,7 +97,12 @@ def test_each_l3_skill_meets_skillsbench_and_syntax_rules(skill_name: str, requi
     text = res.output
 
     assert required_keyword in text
-    assert len(text) < 2600, f"{skill_name} too long: {len(text)} chars"
+    if skill_name != "gui_navigation":
+        assert len(text) < 2450, f"{skill_name} too long: {len(text)} chars"
+        # Strict < 600-token budget (conservative 3.8 chars/token for Vietnamese + Python)
+        assert len(text.split()) < 420, f"{skill_name} word count too high: {len(text.split())}"
+    else:
+        assert len(text) < 2600, f"{skill_name} too long: {len(text)} chars"
     assert len(text.splitlines()) <= 60, f"{skill_name} has too many lines"
     assert not _WINDOWS_PATH_RE.search(text), f"{skill_name} contains a Windows path"
 
@@ -255,40 +260,41 @@ def test_gui_handwriting_and_policy_skills_runtime_and_guardrails():
     assert "clear_and_type" in gui_text and "triple_click" in gui_text
     assert "<12K" in gui_text and "Working Memory" in gui_text
 
-    # handwriting_and_stamps.md: PageReader + supersede rule + reconcile_invoice_total runtime test
+    # handwriting_and_stamps.md: PageReader + independent 2-pass digits vs words + supersede rule + reconcile_invoice_total
     hw_text = SkillStore().load_skill("handwriting_and_stamps").output
     assert "PageReader" in hw_text and "SỬA THÀNH" in hw_text and "HỦY" in hw_text
     assert "pdftoppm" in hw_text and "red_stamp" in hw_text
+    assert "2 lần đọc độc lập" in hw_text and "so_bang_so" in hw_text and "so_bang_chu" in hw_text
+    assert "crop_box" in hw_text
     hw_ns: dict[str, object] = {}
     exec(compile(_extract_python_blocks(hw_text)[0], "handwriting_and_stamps.md", "exec"), hw_ns)
     assert hw_ns["reconcile_invoice_total"]([(2, 10000), (3, 5000)], vat_rate=0.1) == 38500
 
-    # policy_compliance_audit.md: PinnedFacts + parse_date/is_after + per-record require_fields + ValueError under python -O + verify_write
+    # policy_compliance_audit.md: PinnedFacts + vnparse + ID->label->reason + 2-sided checks + strict parse_date + verify_write
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
     assert "RubricRefine" in policy_text and "Code-as-Auditor" in policy_text
     assert "PinnedFacts" in policy_text and "MET" in policy_text and "NOT MET" in policy_text
     assert "KHONG_DU_DU_LIEU" in policy_text
     assert "/tmp/facts.json" in policy_text and "SUSPICIOUSLY_EMPTY_JSON" in policy_text
+    assert "vnparse" in policy_text and "ID → nhãn → lý do" in policy_text
+    assert "2 vế so sánh" in policy_text and "thứ tự ưu tiên" in policy_text
     py_blocks = _extract_python_blocks(policy_text)
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "policy_compliance_audit.md", "exec"), ns)
     parse_date = ns["parse_date"]
-    is_after = ns["is_after"]
     require_fields = ns["require_fields"]
     has_overlap = ns["has_overlap"]
     evaluate_checks = ns["evaluate_checks"]
     assert_compliant = ns["assert_compliant"]
     verify_write = ns["verify_write"]
 
-    # Safe date normalization: None / empty / bad format must never raise TypeError
-    assert parse_date(None) is None and parse_date("") is None and parse_date("invalid") is None
+    # Strict date normalization: None / empty / bad format MUST raise ValueError (never silent None)
+    for bad_date in (None, "", "invalid"):
+        with pytest.raises(ValueError):
+            parse_date(bad_date)
     assert str(parse_date("2026-05-10")) == "2026-05-10"
     assert str(parse_date("10/05/2026")) == "2026-05-10"
     assert str(parse_date("10-05-2026")) == "2026-05-10"
-    assert is_after(None, "2026-05-01") is False
-    assert is_after("2026-05-01", None) is False
-    assert is_after("2026-05-10", "2026-05-01") is True
-    assert is_after("01/05/2026", "2026-05-10") is False
 
     assert require_fields([{"id": "1", "amount": "100"}], ["id", "amount"]) == (True, [])
     assert require_fields(
@@ -396,7 +402,15 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "PageReader" in BASE_SYSTEM_PROMPT and "PinnedFacts" in BASE_SYSTEM_PROMPT
     assert "workbook_outline" in BASE_SYSTEM_PROMPT
     assert "SỬA THÀNH" in BASE_SYSTEM_PROMPT and "HỦY" in BASE_SYSTEM_PROMPT
-    assert "Ghi sớm kết quả hợp lệ" in BASE_SYSTEM_PROMPT and "~20 bước" in BASE_SYSTEM_PROMPT
+    assert "Ghi sớm kết quả hợp lệ" in BASE_SYSTEM_PROMPT
+    # Wave 2 (#62): no hardcoded step cap; wrap-up driven by harness remaining time
+    assert "~20 bước" not in BASE_SYSTEM_PROMPT
+    assert not re.search(r"~?\b\d{2,}\s*bước\b", BASE_SYSTEM_PROMPT)
+    assert "thời gian còn lại" in BASE_SYSTEM_PROMPT
+    # Wave 2 (#62): Tâm's 3 web rules inside Rule 3
+    assert "thiếu ô ẩn" in BASE_SYSTEM_PROMPT
+    assert "1 bản ghi thật" in BASE_SYSTEM_PROMPT
+    assert "thư gốc" in BASE_SYSTEM_PROMPT and "mở đầu" in BASE_SYSTEM_PROMPT
     assert "1 script Python duy nhất" in BASE_SYSTEM_PROMPT
     assert "/tmp/work_notes.json" in BASE_SYSTEM_PROMPT and "os.replace" in BASE_SYSTEM_PROMPT
     assert "KHÔNG lưu Cookie" in BASE_SYSTEM_PROMPT
@@ -418,7 +432,7 @@ def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():
     assert "kiểm tra định dạng" in BASE_SYSTEM_PROMPT
     assert "policy_compliance_audit" in BASE_SYSTEM_PROMPT and "pdf_vietnamese_legacy" in BASE_SYSTEM_PROMPT
     assert "excel_libreoffice" in BASE_SYSTEM_PROMPT and "handwriting_and_stamps" in BASE_SYSTEM_PROMPT
-    assert len(BASE_SYSTEM_PROMPT) < 3800, f"BASE_SYSTEM_PROMPT too long: {len(BASE_SYSTEM_PROMPT)}"
+    assert len(BASE_SYSTEM_PROMPT) <= 3750, f"BASE_SYSTEM_PROMPT grew past 3750: {len(BASE_SYSTEM_PROMPT)}"
     assert "policy.pdf" in prompt
     assert "Skills có thể nạp qua `load_skill`:" in prompt
     for name in EXPECTED_SKILLS:

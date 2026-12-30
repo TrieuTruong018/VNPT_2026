@@ -1,15 +1,16 @@
 # Skill: `pdf_vietnamese_legacy` — PDF/DOCX/TXT & Mã Việt Cũ
 
-Đọc bản chép **`PageReader`** trước; chỉ `inspect_image(path, page=N)` cho trang scan `< 50` ký tự hoặc vùng rủi ro cao.
+Đọc **`PageReader`** trước; chỉ `inspect_image(path, page=N)` cho trang scan `< 50` ký tự hoặc vùng rủi ro cao.
 
 ```python
 import os, subprocess, unicodedata, xml.etree.ElementTree as ET, zipfile
 
-TCVN3_SRC = "µ¸¶·¹¨»¾¼½Æ©ÇÊÈÉË®ÌÐÎÏÑªÒÕÓÔÖ×ÝØÜÞßãáâä«åèæçé¬êíëìîïóñòô\xadõøö÷ùúýûüþ¡¢£¤¥¦§"
-TCVN3_DST = "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵĂÂÊÔƠƯĐ"
-TCVN3_MAP = str.maketrans(dict(zip(TCVN3_SRC, TCVN3_DST)))
+TCVN3_MAP = str.maketrans(dict(zip(
+    "µ¸¶·¹¨»¾¼½Æ©ÇÊÈÉË®ÌÐÎÏÑªÒÕÓÔÖ×ÝØÜÞßãáâä«åèæçé¬êíëìîïóñòô\xadõøö÷ùúýûüþ¡¢£¤¥¦§",
+    "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵĂÂÊÔƠƯĐ",
+)))
 
-def decode_legacy(raw: bytes, encoding: str = "tcvn3", hex_table: dict[int, str] | None = None) -> str:
+def decode_legacy(raw: bytes, encoding: str = "tcvn3", hex_table: dict | None = None) -> str:
     if hex_table: return unicodedata.normalize("NFC", "".join(hex_table.get(b, chr(b)) for b in raw))
     if encoding == "tcvn3": return unicodedata.normalize("NFC", raw.decode("latin-1").translate(TCVN3_MAP))
     if encoding in ("utf-8-sig", "utf-8", "cp1258"): return unicodedata.normalize("NFC", raw.decode(encoding))
@@ -37,4 +38,4 @@ def batch_extract_dir(root: str, out: str = "/tmp/extract", timeout: int = 20) -
     return rows
 ```
 
-Chuẩn hóa **NFC** (`tcvn3`/`cp1258`/`utf-8-sig`/`hex_table`); thử công thức PDF trên 1–2 mẫu nhỏ; `grep` từ `/tmp/extract/`.
+Chuẩn **NFC** (`tcvn3`/`cp1258`/`utf-8-sig`/`hex_table`); kiểm mẫu nhỏ; `grep` từ `/tmp/extract/`.

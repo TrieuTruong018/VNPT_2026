@@ -17,12 +17,13 @@ from typing import Any, NamedTuple
 
 from PIL import Image, ImageChops
 
-from track2_harness.page_series import Line, short_rows, short_rows_checked, write_pages, write_pages_checked
+from track2_harness.page_series import Line, _VERDICT_RE, short_rows, short_rows_checked, write_pages, write_pages_checked
 
 COPY_PATH = "/tmp/ban_chep_anh.txt"
 COPIES_FROM_RE = re.compile(r"hệ thống tự chép chữ trong (/\S+) vào khối BẢN CHÉP ẢNH")
 MAX_BLOCK_CHARS = 14_000
 MAX_PAGE_CHARS = 4_000
+MAX_CONSECUTIVE_DUPLICATE_LINES = 15
 MAX_BATCH_PAGES = 12
 MAX_BATCH_TOKENS = 8_000
 MAX_TOTAL_TOKENS = 45_000
@@ -77,20 +78,27 @@ def pages(path):
     letters = "".join("".join(texts).split())
     if not wanted or len(texts) > 3 or len(letters) > 6000 or len(scans) == len(texts):
         return scans, over_40
-    is_plain = 40 * len(re.findall("[\u1ea0-\u1ef9]", letters)) > len(letters) and len(run("pdfimages", "-list", path).splitlines()) < 3
+    has_vn_text = 40 * len(re.findall("[\u1ea0-\u1ef9]", letters)) > len(letters)
+    try:
+        few_images = len(run("pdfimages", "-list", path).splitlines()) < 3
+    except Exception:
+        few_images = True
+    is_plain = has_vn_text and few_images
     return ({n: re.sub(r"(?<=\S) {2,}(?=\S)", gap, text) if is_plain else "" for n, text in enumerate(texts, 1)}, over_40)
 
 
-found = []
+explicit_wanted = [path for path in sorted(wanted) if path.startswith("/") and os.path.isfile(path)]
+walked = []
 for base, dirs, names in os.walk(sys.argv[1]):
     dirs[:] = [d for d in dirs if not d.startswith(".") and os.path.join(base, d) != "/app/output"]
     names = [n for n in names if n in wanted or not wanted and not n.startswith("_vnpt_")]
-    found += [os.path.join(base, n) for n in names if n.lower().endswith(PICTURES + (".pdf",))]
-found += [path for path in wanted if path.startswith("/") and os.path.isfile(path)]
-unique_found = sorted(dict.fromkeys(found))
-skipped_over_limit = max(0, len(unique_found) - 300)
+    walked += [os.path.join(base, n) for n in names if n.lower().endswith(PICTURES + (".pdf",))]
+walked_sorted = sorted(dict.fromkeys(walked))
+wanted_walked = [p for p in walked_sorted if os.path.basename(p) in wanted]
+ordered = list(dict.fromkeys(explicit_wanted + wanted_walked + walked_sorted))
+skipped_over_limit = max(0, len(ordered) - 300)
 with concurrent.futures.ThreadPoolExecutor(6) as pool:
-    jobs = [(path, pool.submit(pages, path)) for path in unique_found[:300]]
+    jobs = [(path, pool.submit(pages, path)) for path in ordered[:300]]
 out, long_pdfs, failed_files = {}, [], []
 for path, job in jobs:
     if job.exception():
@@ -176,11 +184,32 @@ def enlarge(picture: Picture) -> Picture:
 
 
 def clean(text: str) -> str:
+    """Clean OCR page text without hard char truncation; preserve legitimate repeated rows
+    while collapsing extreme OCR repetition loops (> MAX_CONSECUTIVE_DUPLICATE_LINES).
+    """
     lines: list[str] = []
-    for line in text.translate(_SIGNS).splitlines():
-        line = _TABLE_EDGE_RE.sub("", " ".join(line.split()).strip("`"))
-        if line and not _TABLE_LINE_RE.fullmatch(line) and lines[-3:] != [line] * 3:
+    prev_line: str | None = None
+    run_len = 0
+
+    def _flush_run() -> None:
+        if run_len > MAX_CONSECUTIVE_DUPLICATE_LINES:
+            extra = run_len - MAX_CONSECUTIVE_DUPLICATE_LINES
+            lines.append(f"[đã gộp {extra} dòng lặp liên tiếp]")
+
+    for raw_line in text.translate(_SIGNS).splitlines():
+        line = _TABLE_EDGE_RE.sub("", " ".join(raw_line.split()).strip("`"))
+        if not line or _TABLE_LINE_RE.fullmatch(line):
+            continue
+        if line == prev_line:
+            run_len += 1
+            if run_len <= MAX_CONSECUTIVE_DUPLICATE_LINES:
+                lines.append(line)
+        else:
+            _flush_run()
+            prev_line = line
+            run_len = 1
             lines.append(line)
+    _flush_run()
     return "\n".join(lines)
 
 
@@ -218,9 +247,14 @@ class PageReader:
         self.is_saved = False
         self.texts: dict[Page, str] = {}
         self.tokens = 0
-        self.skipped_files_count = 0
+        self.skipped_files_by_folder: dict[str, int] = {}
         self.long_pdfs: list[str] = []
         self.failed_files: list[str] = []
+        self.failed_folders: set[str] = set()
+
+    @property
+    def skipped_files_count(self) -> int:
+        return sum(self.skipped_files_by_folder.values())
 
     async def read(self, shown: dict[Page, View], downloaded: Sequence[str] = (), tried: Sequence[str] = ()) -> list[Page]:
         self._fresh = {}
@@ -246,27 +280,33 @@ class PageReader:
     async def _list(self, folder: str, names: Sequence[str] = ()) -> None:
         if not names and folder in self._folders or not re.match(r"/(?:app|tmp)\b", folder):
             return
-        self._folders.update(() if names else (folder,))
-        with contextlib.suppress(Exception):
+        try:
             listed = await self._env.exec(f"timeout 15 python3 -B -c {shlex.join([LIST_PY, folder, *names])}", timeout_sec=20)
             found = json.loads(listed.stdout)
-            with contextlib.suppress(Exception):
-                meta = json.loads((getattr(listed, "stderr", "") or "").strip() or "{}")
-                if isinstance(meta, dict):
-                    self.skipped_files_count += int(meta.get("skipped_over_limit") or 0)
-                    for path in meta.get("long_pdfs") or ():
-                        if path not in self.long_pdfs:
-                            self.long_pdfs.append(path)
-                    for path in meta.get("failed_files") or ():
-                        if path not in self.failed_files:
-                            self.failed_files.append(path)
-            for path in sorted(found, key=_natural):
-                for number, text in found[path].items():
-                    page = Page(path, int(number))
-                    if page not in self.texts and text:
-                        self._keep(page, clean(text))
-                    elif page not in self.texts:
-                        self._waiting[page] = None
+        except Exception:
+            self.failed_folders.add(folder)
+            return
+        self.failed_folders.discard(folder)
+        if not names:
+            self._folders.add(folder)
+        with contextlib.suppress(Exception):
+            meta = json.loads((getattr(listed, "stderr", "") or "").strip() or "{}")
+            if isinstance(meta, dict):
+                scope_key = folder if not names else f"{folder}:wanted"
+                self.skipped_files_by_folder[scope_key] = int(meta.get("skipped_over_limit") or 0)
+                for path in meta.get("long_pdfs") or ():
+                    if path not in self.long_pdfs:
+                        self.long_pdfs.append(path)
+                for path in meta.get("failed_files") or ():
+                    if path not in self.failed_files:
+                        self.failed_files.append(path)
+        for path in sorted(found, key=_natural):
+            for number, text in found[path].items():
+                page = Page(path, int(number))
+                if page not in self.texts and text:
+                    self._keep(page, clean(text))
+                elif page not in self.texts:
+                    self._waiting[page] = None
 
     async def _read_all(self, wanted: dict[Page, View]) -> None:
         left = [*wanted, *(page for page in self._waiting if page not in wanted)]
@@ -366,35 +406,61 @@ class PageReader:
     def _sorted(self) -> list[Page]:
         return sorted(self.texts, key=lambda page: (_natural(page.path), page.number))
 
-    def _incomplete_header(self, signs: str) -> str:
-        if self.is_saved:
-            return (
-                f"Bản rút gọn của {len(self.texts)} trang ảnh/scan/PDF dưới đây CHƯA ĐỦ NỘI DUNG (có phần bị ẩn do giới hạn độ dài). "
-                f"Hãy dùng `from doctext import docs` (hoặc đọc bản đủ ở {COPY_PATH}) cho các file chưa hiện đủ trước khi kết luận.{signs}"
-            )
-        return (
-            f"Bản rút gọn của {len(self.texts)} trang ảnh/scan/PDF dưới đây CHƯA ĐỦ NỘI DUNG và bản đầy đủ chưa lưu được ra {COPY_PATH}: "
-            f"hãy mở trực tiếp tài liệu/ảnh nguồn cho các file chưa hiện đủ trước khi kết luận.{signs}"
-        )
+    def _incomplete_header(
+        self,
+        signs: str,
+        *,
+        has_display_truncated: bool,
+        has_source_not_read: bool,
+        is_old: bool = False,
+    ) -> str:
+        prefix = f"Bản rút gọn (lượt cũ) của {len(self.texts)} trang" if is_old else f"Bản rút gọn của {len(self.texts)} trang ảnh/scan/PDF dưới đây"
+        notes: list[str] = [f"{prefix} CHƯA ĐỦ NỘI DUNG."]
+        if has_display_truncated:
+            if self.is_saved:
+                notes.append(f"Các dòng bị ẩn do giới hạn hiển thị: đọc bản đầy đủ bằng `from doctext import docs` hoặc xem {COPY_PATH}.")
+            else:
+                notes.append(f"Các dòng bị ẩn do giới hạn hiển thị và bản đầy đủ chưa lưu được ra {COPY_PATH}: mở trực tiếp tài liệu/ảnh nguồn.")
+        if has_source_not_read:
+            notes.append(f"Có file/trang nguồn CHƯA ĐỌC ĐƯỢC (KHÔNG có trong {COPY_PATH} hay docs()): cần mở/đọc trực tiếp từ nguồn.")
+        return " ".join(notes) + signs
 
     def _omitted_footer(self, omitted_by_file: dict[str, int]) -> str:
-        parts: list[str] = []
+        sections: list[str] = []
         if omitted_by_file:
             items = [f"{name} (còn {cnt} dòng)" for name, cnt in list(omitted_by_file.items())[:8]]
             if len(omitted_by_file) > 8:
                 items.append(f"+{len(omitted_by_file) - 8} file khác")
             total = sum(omitted_by_file.values())
-            parts.append(f"chưa hiện đủ {total} dòng: {', '.join(items)}")
+            tail = f"đọc bằng docs() hoặc xem {COPY_PATH}" if self.is_saved else "bản đầy đủ chưa lưu được, mở trực tiếp file nguồn"
+            sections.append(f"chưa hiện đủ {total} dòng: {', '.join(items)} — {tail}")
+        source_gaps: list[str] = []
         if self.skipped_files_count > 0:
-            parts.append(f"bỏ qua {self.skipped_files_count} file vượt trần 300 file")
+            source_gaps.append(f"bỏ qua {self.skipped_files_count} file vượt trần 300 file")
         if self.long_pdfs:
             names = ", ".join(posixpath.basename(p) for p in self.long_pdfs[:4])
-            parts.append(f"PDF >40 trang chưa đọc hết: {names}")
+            source_gaps.append(f"PDF >40 trang chưa đọc hết: {names}")
         if self.failed_files:
             names = ", ".join(posixpath.basename(p) for p in self.failed_files[:4])
-            parts.append(f"lỗi đọc PDF/Poppler: {names}")
-        tail = f"đọc bằng docs() hoặc xem {COPY_PATH}" if self.is_saved else "bản đầy đủ chưa lưu được, mở trực tiếp file nguồn"
-        return f"({'; '.join(parts)} — {tail})" if parts else ""
+            source_gaps.append(f"lỗi đọc PDF/Poppler: {names}")
+        if self.failed_folders:
+            folders = ", ".join(sorted(self.failed_folders)[:4])
+            source_gaps.append(f"lỗi quét thư mục: {folders}")
+        if source_gaps:
+            sections.append(f"NGUỒN CHƯA ĐỌC ({'; '.join(source_gaps)}) — KHÔNG có trong {COPY_PATH}, mở trực tiếp file nguồn")
+        return f"({' | '.join(sections)})" if sections else ""
+
+    def _format_boilerplate_note(self, boilerplate_map: dict[str, list[str]], total_files: int) -> str:
+        if not boilerplate_map:
+            return ""
+        lines: list[str] = []
+        for sentence in sorted(boilerplate_map):
+            files = boilerplate_map[sentence]
+            if len(files) >= total_files:
+                lines.append(f'(Câu chung tất cả {total_files} file: "{sentence}")')
+            else:
+                lines.append(f'(Câu lặp [áp dụng: {", ".join(files)}]: "{sentence}")')
+        return "\n".join(lines) + "\n"
 
     def render(self, limit: int = MAX_BLOCK_CHARS, *, is_old: bool = False) -> str:
         if not self.texts:
@@ -421,33 +487,44 @@ class PageReader:
                 f"Bản rút gọn của {len(self.texts)} trang đã chép. Cần chi tiết thì lấy bản đủ ở {COPY_PATH} (grep theo tên file hay mã), trong "
                 f"Python thì from doctext import docs.{sign_note}"
             )
-        incomplete_header = self._incomplete_header(sign_note)
-        has_list_gaps = self.skipped_files_count > 0 or bool(self.long_pdfs) or bool(self.failed_files)
+        has_source_gaps = (
+            self.skipped_files_count > 0
+            or bool(self.long_pdfs)
+            or bool(self.failed_files)
+            or bool(self.failed_folders)
+        )
+        total_files = len({page.path for page in self.texts})
 
-        # Pass 0: Try full render without deduping cross-file prose first; if it overflows `limit`,
-        # deduplicate pure prose boilerplate lines repeated verbatim across >= 4 distinct files
-        # (never touching table rows `|`, key-value rows `:`, or lines with `✓`/`✗`/`☐`) BEFORE
-        # dropping any real content lines.
-        boilerplate: set[str] = set()
+        # Pass 0: Try full render first; if it overflows `limit`, apply lossless 2-layer cross-file
+        # prose boilerplate folding (always preserving exact file-list mapping for subsets, and only
+        # folding when net-saving) BEFORE dropping any real content lines.
+        boilerplate_map: dict[str, list[str]] = {}
         last_rows: list[tuple[str, str, int, int]] = []
         for strip_boilerplate in (False, True):
             if strip_boilerplate:
-                boilerplate = self._find_cross_file_boilerplate()
-                if not boilerplate:
+                boilerplate_map = self._find_cross_file_boilerplate()
+                if not boilerplate_map:
                     continue
+            skip_set = set(boilerplate_map)
+            bp_note = self._format_boilerplate_note(boilerplate_map, total_files)
             caps = (MAX_PAGE_CHARS,) if not strip_boilerplate else (MAX_PAGE_CHARS, 1_500, 900, 600, 350, 220, 140, 90)
             for cap in caps:
-                last_rows = list(self._rows_checked(cap, skip_lines=boilerplate))
+                last_rows = list(self._rows_checked(cap, skip_lines=skip_set))
                 omitted_by_file: dict[str, int] = {}
                 for name, _text, omitted, _total_lines in last_rows:
                     if omitted > 0 and name:
                         omitted_by_file[name] = omitted_by_file.get(name, 0) + omitted
-                is_incomplete = bool(omitted_by_file) or has_list_gaps
-                header = incomplete_header if (is_incomplete and not is_old) else full_header
-                bp_note = (
-                    f"(Câu mô tả lặp ở nhiều file, chỉ ghi 1 lần: {'; '.join(sorted(boilerplate))})\n"
-                    if boilerplate
-                    else ""
+                has_display_truncated = bool(omitted_by_file)
+                is_incomplete = has_display_truncated or has_source_gaps
+                header = (
+                    self._incomplete_header(
+                        sign_note,
+                        has_display_truncated=has_display_truncated,
+                        has_source_not_read=has_source_gaps,
+                        is_old=is_old,
+                    )
+                    if is_incomplete
+                    else full_header
                 )
                 body = "\n".join(text for _name, text, _omitted, _total in last_rows)
                 footer = self._omitted_footer(omitted_by_file) if is_incomplete else ""
@@ -455,15 +532,24 @@ class PageReader:
                 if len(candidate) < limit:
                     return candidate
             if not strip_boilerplate and not self._find_cross_file_boilerplate():
-                # No cross-file boilerplate to strip: continue straight into smaller caps
                 for cap in (1_500, 900, 600, 350, 220, 140, 90):
                     last_rows = list(self._rows_checked(cap))
                     omitted_by_file = {}
                     for name, _text, omitted, _total_lines in last_rows:
                         if omitted > 0 and name:
                             omitted_by_file[name] = omitted_by_file.get(name, 0) + omitted
-                    is_incomplete = bool(omitted_by_file) or has_list_gaps
-                    header = incomplete_header if (is_incomplete and not is_old) else full_header
+                    has_display_truncated = bool(omitted_by_file)
+                    is_incomplete = has_display_truncated or has_source_gaps
+                    header = (
+                        self._incomplete_header(
+                            sign_note,
+                            has_display_truncated=has_display_truncated,
+                            has_source_not_read=has_source_gaps,
+                            is_old=is_old,
+                        )
+                        if is_incomplete
+                        else full_header
+                    )
                     body = "\n".join(text for _name, text, _omitted, _total in last_rows)
                     footer = self._omitted_footer(omitted_by_file) if is_incomplete else ""
                     candidate = f"{header}\n{body}" + (f"\n{footer}" if footer else "")
@@ -472,15 +558,20 @@ class PageReader:
                 break
 
         # Layer 2: even at smallest cap, body still exceeds `limit` -> drop whole rows from the end
-        header = incomplete_header if not is_old else full_header
+        header = self._incomplete_header(
+            sign_note,
+            has_display_truncated=True,
+            has_source_not_read=has_source_gaps,
+            is_old=is_old,
+        )
         omitted_by_file = {}
         for name, _text, omitted, _total_lines in last_rows:
             if omitted > 0 and name:
                 omitted_by_file[name] = omitted_by_file.get(name, 0) + omitted
 
-        # Reserve conservative footer space and keep whole rows from the top
-        est_footer_len = 220
-        body_budget = max(80, limit - len(header) - est_footer_len - 2)
+        bp_note = self._format_boilerplate_note(boilerplate_map, total_files)
+        est_footer_len = 240
+        body_budget = max(80, limit - len(header) - len(bp_note) - est_footer_len - 2)
         kept_texts: list[str] = []
         used = 0
         cut_idx = len(last_rows)
@@ -499,21 +590,50 @@ class PageReader:
         if not footer:
             footer = f"(còn dòng chưa hiện — {'đọc bằng docs() hoặc xem ' + COPY_PATH if self.is_saved else 'mở trực tiếp file nguồn'})"
         body = "\n".join(kept_texts)
-        return f"{header}\n{body}\n{footer}" if body else f"{header}\n{footer}"
+        return f"{header}\n{bp_note}{body}\n{footer}" if body else f"{header}\n{bp_note}{footer}"
 
-    def _find_cross_file_boilerplate(self) -> set[str]:
-        """Find pure-prose sentences repeated verbatim in >= 4 distinct files (never table/KV/mark rows)."""
+    def _find_cross_file_boilerplate(self) -> dict[str, list[str]]:
+        """Two-layer lossless cross-file boilerplate folding:
+        - Secondary visual guard: never fold table rows (`|`), key-value rows (`:`), mark rows,
+          or verdict/negation rows (`_VERDICT_RE`) — keep those in-place inside each file.
+        - Primary mathematical guard: for 100% common sentences, fold once; for subset sentences
+          (4 <= k < N), keep explicit file-list mapping AND only fold when strictly net-saving.
+        """
         by_file: dict[str, set[str]] = {}
-        for page, text in self.texts.items():
-            seen = by_file.setdefault(page.path, set())
-            for ln in text.splitlines():
-                if len(ln) >= 24 and "|" not in ln and ":" not in ln and not any(m in ln for m in ("✓", "✗", "☐")):
+        file_order: list[str] = []
+        for page in self._sorted():
+            if page.path not in by_file:
+                by_file[page.path] = set()
+                file_order.append(page.path)
+            seen = by_file[page.path]
+            for ln in self.texts[page].splitlines():
+                if (
+                    len(ln) >= 24
+                    and "|" not in ln
+                    and ":" not in ln
+                    and not any(m in ln for m in ("✓", "✗", "☐"))
+                    and not _VERDICT_RE.search(ln)
+                ):
                     seen.add(ln)
-        counts: dict[str, int] = {}
-        for lines in by_file.values():
-            for ln in lines:
-                counts[ln] = counts.get(ln, 0) + 1
-        return {ln for ln, c in counts.items() if c >= 4}
+        total_files = len(file_order)
+        if total_files < 4:
+            return {}
+        files_by_line: dict[str, list[str]] = {}
+        for path in file_order:
+            base = posixpath.basename(path)
+            for ln in by_file[path]:
+                files_by_line.setdefault(ln, []).append(base)
+        result: dict[str, list[str]] = {}
+        for ln, names in files_by_line.items():
+            if len(names) < 4:
+                continue
+            if len(names) >= total_files:
+                result[ln] = names
+            else:
+                note_len = len(f'(Câu lặp [áp dụng: {", ".join(names)}]: "{ln}")\n')
+                if note_len < len(ln) * len(names):
+                    result[ln] = names
+        return result
 
     def _rows_checked(self, cap: int, *, skip_lines: set[str] | None = None) -> Iterable[tuple[str, str, int, int]]:
         skip = skip_lines or set()

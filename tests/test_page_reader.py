@@ -252,7 +252,7 @@ def test_blank_margins_are_cut_before_sending():
         ("=== ẢNH 1 ===\nKý | √ | ✔️\nDấu | ✖ | □\n4 đêm × 610.000 đ", 1, {1: "Ký | ✓ | ✓\nDấu | ✗ | ☐\n4 đêm × 610.000 đ"}),
         ("Chỉ một dòng", 1, {1: "Chỉ một dòng"}),
         ("Không đánh số", 2, {}),
-        ("=== ẢNH 1 ===\n" + "lặp\n" * 500, 1, {1: "lặp\nlặp\nlặp"}),
+        ("=== ẢNH 1 ===\n" + "lặp\n" * 500, 1, {1: "lặp\n" * 15 + "[đã gộp 485 dòng lặp liên tiếp]"}),
     ],
 )
 def test_the_reply_is_split_by_page(reply, count, texts):
@@ -676,15 +676,21 @@ async def test_no_summary_is_made_while_the_start_material_is_still_full():
     assert min(cuts) > 0.25 and len(cuts) <= 4
 
 
-def test_clean_keeps_full_page_beyond_4000_chars_while_deduping_ocr_noise():
+def test_clean_keeps_full_page_beyond_4000_chars_and_preserves_legitimate_repeated_rows():
     from track2_harness.page_reader import clean
 
     long_lines = [f"Dòng nội dung thứ {i:03d}: mã hồ sơ AB-{1000 + i} giá trị {i * 1000}" for i in range(120)]
-    raw = "\n".join(long_lines) + "\n" + ("nhiễu\n" * 10) + "DÒNG CUỐI CÙNG: TỔNG 999.000 | ✓"
+    legit_repeat = ["Hàng giống nhau | 100.000"] * 6
+    ocr_loop = ["nhiễu_ocr"] * 50
+    raw = "\n".join(long_lines + legit_repeat + ocr_loop + ["DÒNG CUỐI CÙNG: TỔNG 999.000 | ✓"])
     cleaned = clean(raw)
     assert len(cleaned) > 4_000
     assert "DÒNG CUỐI CÙNG: TỔNG 999.000 | ✓" in cleaned
-    assert cleaned.count("nhiễu") == 3
+    # 6 consecutive identical real rows MUST be preserved intact in full copy
+    assert cleaned.count("Hàng giống nhau | 100.000") == 6
+    # Extreme 50-line OCR loop is capped at 15 + explicit collapse note
+    assert cleaned.count("nhiễu_ocr") == 15
+    assert "[đã gộp 35 dòng lặp liên tiếp]" in cleaned
 
 
 def test_render_incomplete_header_and_is_saved_false_for_both_truncation_layers():
@@ -773,24 +779,124 @@ subprocess.run = run
     assert json.loads(done_many.stderr)["skipped_over_limit"] == 5
 
 
-def test_render_dedups_cross_file_prose_boilerplate_before_dropping_data_rows():
+def test_render_dedups_cross_file_prose_boilerplate_two_layer_lossless():
     reader = PageReader(None, None, None)
     reader.is_saved = True
-    boilerplate = "Tài liệu lưu trữ nội bộ dài dùng chung cho mọi hồ sơ kiểm định trước khi đối chiếu dữ liệu."
+    common_all = "Tài liệu lưu trữ nội bộ dài dùng chung cho mọi hồ sơ kiểm định trước khi đối chiếu dữ liệu."
+    subset_prose = "Ghi chú quy trình kiểm tra chéo định kỳ cho nhóm hồ sơ lưu kho khu vực phía bắc năm hiện hành."
+    verdict_subset = "Phiếu này đã bị hủy theo quyết định chính thức của hội đồng thẩm định."
     shared_table_row = "Mã ngoại lệ công khai | 99887766"
     folders = ("alpha", "beta", "gamma", "delta")
     for i in range(1, 13):
-        reader.texts[Page(f"/app/{folders[i % 4]}/hs_{i:02d}.pdf", 1)] = "\n".join(
-            [
-                boilerplate,
-                shared_table_row,
-                f"Mã hồ sơ độc lập | Z-{i:03d} | ✓",
-            ]
-        )
-    # Limit tight enough to overflow raw text (~2,700 chars), but fits cleanly once prose boilerplate is folded once (~1,900 chars)
-    block = reader.render(limit=2_200)
-    assert "Câu mô tả lặp ở nhiều file, chỉ ghi 1 lần" in block
-    assert block.count(boilerplate) == 1
-    # Table rows with `|` MUST NEVER be treated as prose boilerplate
+        lines = [common_all, shared_table_row, f"Mã hồ sơ độc lập | Z-{i:03d} | ✓"]
+        if i <= 5:
+            lines.append(subset_prose)
+        if i <= 6:
+            lines.append(verdict_subset)
+        reader.texts[Page(f"/app/{folders[i % 4]}/hs_{i:02d}.pdf", 1)] = "\n".join(lines)
+
+    block = reader.render(limit=3_200)
+    # 100% common prose folded once
+    assert 'Câu chung tất cả 12 file: "' + common_all + '"' in block
+    assert block.count(common_all) == 1
+    # Subset prose (5/12 files) MUST preserve explicit file-list mapping
+    assert "Câu lặp [áp dụng:" in block and "hs_01.pdf" in block and "hs_05.pdf" in block
+    assert block.count(subset_prose) == 1
+    # Secondary guard: verdict/negation sentence MUST stay in-place inside all 6 files
+    assert block.count(verdict_subset) == 6
+    # Table rows with `|` MUST NEVER be folded
     assert block.count(shared_table_row) == 12
     assert "CHƯA ĐỦ NỘI DUNG" not in block
+
+
+def test_source_not_read_never_recommends_docs_and_is_old_truncation_warns():
+    # Source-not-read ONLY (no display truncation): MUST NOT point model to docs()
+    reader = PageReader(None, None, None)
+    reader.is_saved = True
+    reader.texts[Page("/app/files/ok.pdf", 1)] = "Nội dung ngắn | ✓"
+    reader.long_pdfs.append("/app/files/dai_50_trang.pdf")
+    reader.failed_files.append("/app/files/hong.pdf")
+    reader.skipped_files_by_folder["/app"] = 7
+    block = reader.render(limit=4_000)
+    assert "CHƯA ĐỦ NỘI DUNG" in block
+    assert "NGUỒN CHƯA ĐỌC" in block
+    assert "KHÔNG có trong /tmp/ban_chep_anh.txt" in block
+    assert "dai_50_trang.pdf" in block and "hong.pdf" in block and "7 file" in block
+    assert "chưa hiện đủ" not in block  # no display truncation
+
+    # is_old=True with Layer 2 truncation MUST still warn CHƯA ĐỦ NỘI DUNG
+    reader_old = PageReader(None, None, None)
+    reader_old.is_saved = True
+    for i in range(1, 30):
+        reader_old.texts[Page(f"/app/files/old_{i:02d}.pdf", 1)] = f"Hồ sơ cũ số {i:02d} mã M-{i:03d}\nTrạng thái | ✓"
+    old_block = reader_old.render(limit=1_000, is_old=True)
+    assert "CHƯA ĐỦ NỘI DUNG" in old_block
+    assert "chưa hiện đủ" in old_block
+
+
+async def test_list_retries_after_failure_and_does_not_double_count_skipped():
+    import types
+
+    calls = 0
+
+    class _FlakyEnv:
+        async def exec(self, cmd, timeout_sec=20):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("transient exec timeout")
+            return types.SimpleNamespace(
+                stdout=json.dumps({"/app/files/a.png": {"1": "Nội dung A"}}),
+                stderr=json.dumps({"skipped_over_limit": 4, "long_pdfs": [], "failed_files": []}),
+            )
+
+    reader = PageReader(_FlakyEnv(), None, None)
+    await reader._list("/app")
+    assert "/app" in reader.failed_folders and "/app" not in reader._folders
+    reader.texts[Page("/app/files/seed.png", 1)] = "Seed"
+    assert "lỗi quét thư mục: /app" in reader.render()
+
+    # Retry succeeds: clears failed_folders and marks /app as listed
+    await reader._list("/app")
+    assert "/app" not in reader.failed_folders and "/app" in reader._folders
+    assert reader.skipped_files_count == 4
+    assert Page("/app/files/a.png", 1) in reader.texts
+
+
+def test_list_script_prioritizes_wanted_over_300_and_isolates_pdfimages_error(tmp_path):
+    # 1. pdfimages failure must NOT drop clean pdftotext text
+    fake_pdfimages_fail = """
+import subprocess, types
+def run(command, **options):
+    if command[0] == "pdfimages":
+        raise subprocess.CalledProcessError(1, command, b"", b"pdfimages crashed")
+    return types.SimpleNamespace(stdout="Kính gửi quý công ty đã kiểm định hồ sơ hợp lệ\\f".encode())
+subprocess.run = run
+"""
+    (tmp_path / "clean.pdf").write_bytes(b"x")
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", fake_pdfimages_fail + LIST_PY, str(tmp_path), "clean.pdf"],
+        capture_output=True,
+        text=True,
+        check=True,
+        encoding="utf-8",
+    )
+    out = {p.replace("\\", "/").rpartition("/")[2]: pages for p, pages in json.loads(done.stdout).items()}
+    assert "Kính gửi quý công ty" in out["clean.pdf"]["1"]
+    assert done.stderr.strip() == ""
+
+    # 2. Wanted file zzz_target.png MUST be included before [:300] cap even when alphabetically last
+    many_dir = tmp_path / "prio"
+    many_dir.mkdir()
+    for i in range(305):
+        (many_dir / f"a_{i:03d}.png").write_bytes(b"x")
+    (many_dir / "zzz_target.png").write_bytes(b"x")
+    done_prio = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", LIST_PY, str(many_dir), "zzz_target.png"],
+        capture_output=True,
+        text=True,
+        check=True,
+        encoding="utf-8",
+    )
+    out_names = {p.replace("\\", "/").rpartition("/")[2] for p in json.loads(done_prio.stdout)}
+    assert "zzz_target.png" in out_names

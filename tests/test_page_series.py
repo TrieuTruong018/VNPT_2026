@@ -4,7 +4,7 @@ import re
 import pytest
 
 from track2_harness.page_reader import Page, PageReader
-from track2_harness.page_series import Line, SeriesShortener, series_labels
+from track2_harness.page_series import Line, SeriesShortener, series_labels, write_pages_checked
 
 
 def series(*files):
@@ -106,3 +106,45 @@ def test_every_line_can_be_found_again(seed):
         for line in text.splitlines():
             code = f"HS-{100 + int(page.path[-6:-4])}"
             assert line in row or line in common and line in block or code in line and code in row and ("trang" in sample or "Mã" in sample), (page, line)
+
+
+def test_write_pages_never_cuts_mid_line_and_prioritizes_marks_codes_and_verdicts():
+    lines = [
+        Line(1, "Ghi chú mô tả chung của hồ sơ thử nghiệm số thứ nhất rất dài để chiếm chỗ hiển thị trong bảng"),
+        Line(1, "Mục kiểm tra trạng thái | ✗"),
+        Line(1, "Mã chứng từ KT-9081 ngày 15/03/2026 số tiền 1.250.000"),
+        Line(1, "Trạng thái hồ sơ này đã bị hủy và không áp dụng"),
+        Line(1, "Đoạn mô tả nền chung chung bổ sung không chứa mã số hay kết luận quan trọng nào cả"),
+        Line(1, "Mục xác nhận chữ ký đại diện | ✓"),
+    ]
+    text, omitted = write_pages_checked(lines, cap=230, many=False, folded=False, is_saved=True)
+    assert omitted == 2
+    assert "còn 2 dòng chưa hiện, đọc bằng docs()" in text
+    # High-priority lines (marks, code/number/date, verdict/negation without digits) MUST stay intact
+    assert "Mục kiểm tra trạng thái | ✗" in text
+    assert "Mã chứng từ KT-9081 ngày 15/03/2026 số tiền 1.250.000" in text
+    assert "Trạng thái hồ sơ này đã bị hủy và không áp dụng" in text
+    assert "Mục xác nhận chữ ký đại diện | ✓" in text
+    # Generic prose lines dropped cleanly as whole lines (zero mid-line glue)
+    assert "Ghi chú mô tả chung" not in text
+    assert "Đoạn mô tả nền chung chung" not in text
+    assert "…" not in text
+
+
+def test_write_pages_preserves_duplicate_independent_records_within_cap():
+    lines = [
+        Line(1, "Mặt hàng A | 100.000"),
+        Line(1, "Mặt hàng A | 100.000"),
+        Line(1, "Mặt hàng B | 250.000"),
+    ]
+    text, omitted = write_pages_checked(lines, cap=400, many=False, folded=False, is_saved=True)
+    assert omitted == 0
+    assert text.count("Mặt hàng A | 100.000") == 2
+
+
+def test_write_pages_respects_is_saved_false_notice():
+    lines = [Line(1, f"Mô tả dòng thứ {i} dài thêm để vượt giới hạn hiển thị hiện tại") for i in range(10)]
+    text, omitted = write_pages_checked(lines, cap=180, many=False, folded=False, is_saved=False)
+    assert omitted > 0
+    assert f"còn {omitted} dòng chưa hiện" in text
+    assert "docs()" not in text

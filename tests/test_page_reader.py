@@ -12,13 +12,14 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from track2_harness import page_reader
+from track2_harness import fact_compactor, page_reader
 from track2_harness.agent import VNPTAgent
 from track2_harness.fact_compactor import FactCompactor, _new_downloads, estimate_messages_tokens
-from track2_harness.page_reader import COPY_PATH, LIST_PY, Page, PageReader, View, split_reply, trim
+from track2_harness.page_reader import COPIES_FROM_RE, COPY_PATH, LIST_PY, Page, PageReader, View, split_reply, trim
 from track2_harness.pinned_facts import PinnedFacts
 from track2_harness.protocols import BootstrapInfo, ExecResult, ImagePayload, ToolResult
 from track2_harness.tools.bootstrap import describe_documents
+from track2_harness.tools.webdigest import DIGEST_COPY, DIGEST_END, DIGEST_START, digest_in, shorten_digest
 
 TASK = "=== NHIỆM VỤ ===\nLọc phiếu HS-201.\n\n=== ẢNH CHỤP MÔI TRƯỜNG (TURN 0) ===\ncwd=/app\n"
 FORM = "/app/files/phieu_{:02}.pdf"
@@ -112,6 +113,24 @@ async def test_a_page_left_out_is_asked_again_once():
     assert office.asked == [7, 3] and set(office.listing[FORM.format(1)]) - {page.number for page in reader.texts if page.path == FORM.format(1)} == {3}
     await reader.read(view(2, 1))
     assert len(office.asked) == 2
+
+
+async def test_a_page_with_empty_boxes_gets_a_second_and_larger_look():
+    office, sizes = Office(files=3, pages=1), []
+
+    async def ask(prompt, content, max_tokens):
+        looks_again = "Đây là lần xem lại" in content[-1]["text"]
+        urls = [part["image_url"]["url"] for part in content if part["type"] == "image_url"]
+        sizes.append((looks_again, [Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2]))).width for url in urls]))
+        reply = await office.ask(prompt, content, max_tokens)
+        return reply.replace("Mã HS-201", f"Mã HS-201 | {'✓' if looks_again else '☐'}").replace("Mã HS-202", "Mã HS-202 | ☐")
+
+    reader = PageReader(office, office, ask)
+    await reader.read(view(3, 1))
+    assert "Mã HS-201 | ✓" in reader.texts[Page(FORM.format(1), 1)] and "Mã HS-202 | ☐" in reader.texts[Page(FORM.format(2), 1)]
+    usual, large = [widths for again, widths in sizes if not again], [widths for again, widths in sizes if again]
+    assert len(large) == 1 and len(large[0]) == 2 and min(large[0]) == 2 * max(map(max, usual))
+    assert "✓" in office.saved[COPY_PATH]
 
 
 async def test_a_broken_model_is_left_alone_and_the_rest_is_read_later():
@@ -254,10 +273,24 @@ async def test_the_block_names_every_page_and_repeats_nothing():
     assert len(reader.render(2_000)) < 2_100 and COPY_PATH in reader.render(2_000)
 
 
-def test_the_first_prompt_says_one_page_is_enough():
+@pytest.mark.parametrize("row,told", [("Gói 1 | ✓\nGói 2 | ✗", True), ("Gói 1 | ✓", False), ("Gói 2 | ✗", False)])
+def test_the_copies_say_what_a_crossed_out_row_means(row, told):
+    reader = Office().reader()
+    reader.texts[Page(FORM.format(1), 1)] = f"Gói | Chọn\n{row}"
+    assert ("✗ là KHÔNG" in reader.render()) is told
+
+
+def test_the_first_prompt_says_the_scans_are_copied():
     raw = json.dumps({"documents": [], "scans": [["/app/files/a.pdf", 3], ["/app/files/b.pdf", 1]], "hidden": 0})
-    assert "mỗi lượt gọi 4 trang" in describe_documents(raw) and "chỉ cần mở 1 trang" in describe_documents(raw, True)
+    assert "mỗi lượt gọi 4 trang" in describe_documents(raw) and not COPIES_FROM_RE.search(describe_documents(raw))
+    assert COPIES_FROM_RE.findall(describe_documents(raw, True)) == ["/app"]
     assert PinnedFacts(TASK + describe_documents(raw, True)).scan_pages == {"/app/files/a.pdf": 3, "/app/files/b.pdf": 1}
+
+
+@pytest.mark.parametrize("pictures, files, told", [(2, 5, True), (0, 5, False), (5, 5, False)])
+def test_pictures_next_to_other_files_are_copied_at_the_start(pictures, files, told):
+    raw = json.dumps({"documents": [["/app/files/a.txt", 0, [], "a", 0]], "scans": [], "hidden": 0, "pictures": pictures, "files": files})
+    assert COPIES_FROM_RE.findall(describe_documents(raw, True)) == ["/app"] * told and "file ảnh" not in describe_documents(raw)
 
 
 def open_turn(call_id, *pages, crop=None, text=""):
@@ -290,6 +323,19 @@ async def play(compactor, turns, summarizer=None):
         messages = await compactor.compact_with_llm(messages, summarizer=summarizer)
         messages += turn
     return await compactor.compact_with_llm(messages, summarizer=summarizer)
+
+
+async def test_every_page_is_copied_before_the_first_answer():
+    office, compactor = Office(), FactCompactor()
+    compactor.read_pages_with(office.reader())
+    raw = json.dumps({"documents": [], "scans": [[FORM.format(1), 3]], "hidden": 0})
+    task = [{"role": "system", "content": "Quy tắc"}, {"role": "user", "content": TASK + describe_documents(raw, True)}]
+    first = await compactor.compact_with_llm(task)
+    assert len(first) == 2 and "[BẢN CHÉP ẢNH]" in first[1]["content"] and "Mã HS-206" in first[1]["content"]
+    assert first[1]["content"].endswith("[/LÀM NGAY LƯỢT NÀY]") and "data:image" not in dump(first)
+    asked = len(office.asked)
+    again = await compactor.compact_with_llm(first + shell_turn("a", "ls", "ok"))
+    assert len(office.asked) == asked and again[1]["content"].count("Mã HS-206") == first[1]["content"].count("Mã HS-206")
 
 
 async def test_a_picture_is_shown_once_and_its_text_stays():
@@ -502,7 +548,7 @@ async def test_cropped_views_and_a_silent_reader_keep_the_old_reminder():
         raise ValueError
 
     compactor = FactCompactor()
-    compactor.read_pages_with(SimpleNamespace(read=crash, texts={}, tokens=0))
+    compactor.read_pages_with(SimpleNamespace(read=crash, texts={}, tokens=0, ask=office.ask, deadline=float("inf")))
     out = await play(compactor, [open_turn("a", (FORM.format(1), 1))])
     assert compactor.take_events()[0][1] == {"event": "page_reader_failed"} and dump(out).count("data:image") == 1
 
@@ -568,3 +614,183 @@ def test_pages_read_from_a_moved_file_are_not_called_unread():
     assert facts.unread() == "/app/files/: a.pdf p1, /app/moi/: a.pdf p1"
     facts.viewed = {"/app/files/a.pdf": {1, 2}}
     assert facts.unread() == "/app/moi/: a.pdf p1"
+
+
+ROWS = "\n".join(f"PX-{n} | Khách {n} | {n}00 | " + "ghi chú dài " * 12 for n in range(1, 31))
+SITE = (
+    f"{DIGEST_START} (mở bằng GET) ===\nCách dùng: đọc phần dưới.\n--- Phiếu | http://kho.local/phieu | 30 dòng ---\n{ROWS}\n"
+    "Form ngay trên trang này:\nLập phiếu: FORM POST /phieu/moi Mã {ma=}\n--- Thư | http://kho.local/thu | 1 dòng ---\nM-1 | Hỏi phiếu\n"
+)
+
+
+@pytest.mark.parametrize("can_save", [True, False])
+async def test_the_start_material_gets_short_once_it_has_been_used(monkeypatch, can_save):
+    monkeypatch.setattr(fact_compactor, "MAX_OLD_PAGES_CHARS", 900)
+    office, compactor = Office(files=20), FactCompactor()
+    compactor.read_pages_with(office.reader())
+    if not can_save:
+        monkeypatch.setattr(office, "upload_file", None)
+    messages = [{"role": "system", "content": "Quy tắc"}, {"role": "user", "content": f"{TASK}{SITE}{DIGEST_END}\n"}]
+    sizes = []
+    turns = [open_turn("a", (RULES, 1)), *(shell_turn(f"s{n}", "ls", "x") for n in range(8)), open_turn("b", (FORM.format(2), 1))]
+    for turn in turns:
+        messages = await compactor.compact_with_llm(messages) + turn
+        sizes.append(len(messages[1]["content"]))
+    messages = await compactor.compact_with_llm(messages)
+    start = messages[1]["content"]
+    assert start.startswith("=== NHIỆM VỤ ===\nLọc phiếu HS-201.") and start.count("[BẢN CHÉP ẢNH]") == start.count(DIGEST_START) == 1
+    assert sizes[1] == sizes[fact_compactor.FULL_START_TURNS - 1]
+    assert (sizes[-1] < 0.5 * sizes[1]) is can_save and (COPY_PATH in start) is can_save
+    assert (ROWS in start) is not can_save and "Lập phiếu: FORM POST /phieu/moi Mã {ma=}" in start
+    if can_save:
+        assert office.saved[DIGEST_COPY] == SITE and DIGEST_COPY in start and office.saved[COPY_PATH].count("=== /app/files/") == 61
+
+
+def test_a_short_digest_keeps_every_address_and_form():
+    short = shorten_digest(digest_in(f"đầu\n{SITE}{DIGEST_END}\ncuối"))
+    lines = short.splitlines()
+    assert digest_in("không có gì") == "" and lines[0] == SITE.splitlines()[0] and DIGEST_COPY in lines[1]
+    assert {"--- Phiếu | http://kho.local/phieu | 30 dòng ---", "--- Thư | http://kho.local/thu | 1 dòng ---", "M-1 | Hỏi phiếu", "… (bớt 27 dòng)"} <= {*lines}
+    assert "PX-4 |" in short and "PX-5 |" not in short and max(map(len, lines[2:])) <= 112 and "Lập phiếu: FORM POST /phieu/moi Mã {ma=}" in lines
+
+
+async def test_no_summary_is_made_while_the_start_material_is_still_full():
+    asked = []
+
+    async def summarizer(prompt):
+        asked.append(prompt)
+        return "ĐÃ XONG: đọc phiếu."
+
+    compactor = FactCompactor(summarize_threshold_tokens=9_000, min_threshold_tokens=9_000)
+    compactor.read_pages_with(Office().reader())
+    messages = [{"role": "system", "content": "Quy tắc"}, {"role": "user", "content": f"{TASK}{SITE * 4}{DIGEST_END}\n"}]
+    counts, cuts = [], []
+    for number in range(24):
+        lines = "\n".join(f"dòng {number}-{n} " + "số liệu " * 9 for n in range(260))
+        before, done = estimate_messages_tokens(messages), len(asked)
+        messages = await compactor.compact_with_llm(messages, summarizer=summarizer)
+        cuts += [1 - estimate_messages_tokens(messages) / before] if len(asked) > done else []
+        messages = messages + shell_turn(f"s{number}", f"cat so_{number}.txt && echo {'xong ' * 120}", lines)
+        counts.append(len(asked))
+    assert counts[fact_compactor.FULL_START_TURNS - 1] == 0 and counts[-1] > 0
+    assert min(cuts) > 0.25 and len(cuts) <= 4
+
+
+def test_clean_keeps_full_page_beyond_4000_chars_while_deduping_ocr_noise():
+    from track2_harness.page_reader import clean
+
+    long_lines = [f"Dòng nội dung thứ {i:03d}: mã hồ sơ AB-{1000 + i} giá trị {i * 1000}" for i in range(120)]
+    raw = "\n".join(long_lines) + "\n" + ("nhiễu\n" * 10) + "DÒNG CUỐI CÙNG: TỔNG 999.000 | ✓"
+    cleaned = clean(raw)
+    assert len(cleaned) > 4_000
+    assert "DÒNG CUỐI CÙNG: TỔNG 999.000 | ✓" in cleaned
+    assert cleaned.count("nhiễu") == 3
+
+
+def test_render_incomplete_header_and_is_saved_false_for_both_truncation_layers():
+    # Layer 1 truncation (per-file cap exceeded)
+    reader = PageReader(None, None, None)
+    reader.is_saved = True
+    long_body = "\n".join(
+        [f"Đoạn mô tả nền chung chung dài số {i:02d} dùng để thử nghiệm vượt giới hạn hiển thị" for i in range(45)]
+        + ["Mục chốt quan trọng | ✗"]
+    )
+    reader.texts[Page("/app/files/tai_lieu_a.pdf", 1)] = long_body
+    block_saved = reader.render(limit=4_000)
+    assert "CHƯA ĐỦ NỘI DUNG" in block_saved
+    assert "không mở từng trang nữa" not in block_saved
+    assert "from doctext import docs" in block_saved
+    assert "tai_lieu_a.pdf" in block_saved
+    assert "Mục chốt quan trọng | ✗" in block_saved
+
+    # Same truncation when is_saved=False MUST NOT recommend docs()
+    reader.is_saved = False
+    block_unsaved = reader.render(limit=4_000)
+    assert "CHƯA ĐỦ NỘI DUNG" in block_unsaved
+    assert "chưa lưu được" in block_unsaved
+    assert "from doctext import docs" not in block_unsaved
+    assert "docs()" not in block_unsaved
+
+    # Layer 2 truncation (final limit drops whole files even at smallest cap)
+    reader2 = PageReader(None, None, None)
+    reader2.is_saved = True
+    for i in range(1, 35):
+        reader2.texts[Page(f"/app/files/ho_so_{i:02d}.pdf", 1)] = f"Hồ sơ độc lập số {i:02d} mã X-{i:03d}\nTrạng thái đạt | ✓"
+    block_l2 = reader2.render(limit=1_200)
+    assert "CHƯA ĐỦ NỘI DUNG" in block_l2
+    assert "không mở từng trang nữa" not in block_l2
+    assert "chưa hiện đủ" in block_l2 and COPY_PATH in block_l2
+    assert "ho_so_34.pdf" in block_l2 or "file khác" in block_l2
+
+
+def test_list_script_reports_over_40_pages_300_files_and_poppler_errors_on_stderr(tmp_path):
+    # 1. Exact 40 pages vs 41 pages + corrupt PDF error
+    fake_40_41 = """
+import subprocess, types
+def run(command, **options):
+    name = command[-2] if command[0] == "pdftotext" else command[-1]
+    base = name.replace("\\\\", "/").rpartition("/")[2]
+    if base == "corrupt.pdf":
+        raise subprocess.CalledProcessError(1, command, b"", b"Syntax Error")
+    if base == "exact40.pdf":
+        return types.SimpleNamespace(stdout=("\\f" * 40).encode())
+    if base == "over41.pdf":
+        return types.SimpleNamespace(stdout=("\\f" * 41).encode())
+    return types.SimpleNamespace(stdout=b"")
+subprocess.run = run
+"""
+    for fname in ("exact40.pdf", "over41.pdf", "corrupt.pdf"):
+        (tmp_path / fname).write_bytes(b"x")
+    done = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", fake_40_41 + LIST_PY, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+        encoding="utf-8",
+    )
+    out = {p.replace("\\", "/").rpartition("/")[2]: pages for p, pages in json.loads(done.stdout).items()}
+    meta = json.loads(done.stderr)
+    assert len(out["exact40.pdf"]) == 40
+    assert len(out["over41.pdf"]) == 40
+    assert "corrupt.pdf" not in out
+    assert [p.replace("\\", "/").rpartition("/")[2] for p in meta["long_pdfs"]] == ["over41.pdf"]
+    assert [p.replace("\\", "/").rpartition("/")[2] for p in meta["failed_files"]] == ["corrupt.pdf"]
+    assert meta["skipped_over_limit"] == 0
+
+    # 2. > 300 unique files -> capped at 300 and reports exact skipped_over_limit
+    many_dir = tmp_path / "many"
+    many_dir.mkdir()
+    for i in range(305):
+        (many_dir / f"img_{i:03d}.png").write_bytes(b"x")
+    done_many = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", LIST_PY, str(many_dir)],
+        capture_output=True,
+        text=True,
+        check=True,
+        encoding="utf-8",
+    )
+    assert len(json.loads(done_many.stdout)) == 300
+    assert json.loads(done_many.stderr)["skipped_over_limit"] == 5
+
+
+def test_render_dedups_cross_file_prose_boilerplate_before_dropping_data_rows():
+    reader = PageReader(None, None, None)
+    reader.is_saved = True
+    boilerplate = "Tài liệu lưu trữ nội bộ dài dùng chung cho mọi hồ sơ kiểm định trước khi đối chiếu dữ liệu."
+    shared_table_row = "Mã ngoại lệ công khai | 99887766"
+    folders = ("alpha", "beta", "gamma", "delta")
+    for i in range(1, 13):
+        reader.texts[Page(f"/app/{folders[i % 4]}/hs_{i:02d}.pdf", 1)] = "\n".join(
+            [
+                boilerplate,
+                shared_table_row,
+                f"Mã hồ sơ độc lập | Z-{i:03d} | ✓",
+            ]
+        )
+    # Limit tight enough to overflow raw text (~2,700 chars), but fits cleanly once prose boilerplate is folded once (~1,900 chars)
+    block = reader.render(limit=2_200)
+    assert "Câu mô tả lặp ở nhiều file, chỉ ghi 1 lần" in block
+    assert block.count(boilerplate) == 1
+    # Table rows with `|` MUST NEVER be treated as prose boilerplate
+    assert block.count(shared_table_row) == 12
+    assert "CHƯA ĐỦ NỘI DUNG" not in block

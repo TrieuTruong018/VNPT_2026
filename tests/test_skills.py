@@ -173,10 +173,16 @@ def test_web_cookie_erp_webdoc_crawl_json_and_anti_404(monkeypatch):
             self.json = data
 
     pages = {
-        "/api/orders?offset=0&limit=2": _FakeResp(200, {"orders": [{"id": 1}, {"id": 2}], "nextOffset": 2, "total": 5}),
+        "/api/orders?offset=0&limit=2": _FakeResp(
+            200,
+            {"warnings": ["rate_hint"], "orders": [{"id": 1}, {"id": 2}], "nextOffset": 2, "total": 5},
+        ),
         "/api/orders?offset=2&limit=2": _FakeResp(200, {"orders": [{"id": 3}, {"id": 4}], "nextOffset": 4, "total": 5}),
         "/api/orders?offset=4&limit=2": _FakeResp(200, {"orders": [{"id": 5}], "nextOffset": None, "total": 5}),
         "/api/missing?offset=0&limit=50": _FakeResp(404, None),
+        "/api/unauth?offset=0&limit=50": _FakeResp(401, {"error": "unauthorized"}),
+        "/api/forbidden?offset=0&limit=50": _FakeResp(403, {"error": "forbidden"}),
+        "/api/boom?offset=0&limit=50": _FakeResp(500, {"error": "server error"}),
         "/api/plain?offset=0&limit=50": _FakeResp(200, [{"a": 1}, {"a": 2}]),
     }
     calls: list[str] = []
@@ -195,12 +201,24 @@ def test_web_cookie_erp_webdoc_crawl_json_and_anti_404(monkeypatch):
     crawl_json = ns["crawl_json"]
     assert callable(crawl_json)
 
+    # Skips 'warnings' list automatically and also supports explicit items_key
     assert crawl_json("/api/orders", limit=2) == [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}, {"id": 5}]
+    assert crawl_json("/api/orders", limit=2, items_key="orders") == [
+        {"id": 1},
+        {"id": 2},
+        {"id": 3},
+        {"id": 4},
+        {"id": 5},
+    ]
     assert crawl_json("/api/plain") == [{"a": 1}, {"a": 2}]
     # 404 URL MUST stop immediately after 1 call (zero repeated 404 loops)
     calls.clear()
     assert crawl_json("/api/missing") == []
     assert calls == ["/api/missing?offset=0&limit=50"]
+    # 401/403/500 MUST raise RuntimeError instead of silently reading error JSON
+    for err_url, code in (("/api/unauth", "401"), ("/api/forbidden", "403"), ("/api/boom", "500")):
+        with pytest.raises(RuntimeError, match=code):
+            crawl_json(err_url)
 
 
 # 5. Excel (openpyxl offline + LibreOffice all-sheet UTF-8 CSV) + GUI + Policy runtime tests
@@ -210,7 +228,8 @@ def test_excel_libreoffice_openpyxl_and_all_sheet_csv(tmp_path: pathlib.Path, mo
     assert "openpyxl" in res.output and "workbook_outline" in res.output
     assert "StarCalc" in res.output and "/tmp/result-*.csv" in res.output
     assert "NAME\\?|N/A|NUM!|NULL!" in res.output
-    assert len(res.output) < 1600  # comfortably under 600 tokens
+    assert "data_only=True" in res.output and "mọi sheet" in res.output
+    assert len(res.output) < 1750  # comfortably under 600 tokens
 
     # Ensure openpyxl is importable (fallback to vendored offline wheels in track2_harness/vendor/wheels)
     try:
@@ -246,7 +265,7 @@ def test_excel_libreoffice_openpyxl_and_all_sheet_csv(tmp_path: pathlib.Path, mo
     assert sheets["ChiTiet"] == [["Tab 2 OK"]]
 
 
-def test_gui_handwriting_and_policy_skills_runtime_and_guardrails():
+def test_gui_handwriting_and_policy_skills_runtime_and_guardrails(monkeypatch):
     # gui_navigation.md is untouched (owned by Issue #39); verify existing guardrails still pass
     gui_text = SkillStore().load_skill("gui_navigation").output
     assert "crop_box" in gui_text and "pixel" in gui_text
@@ -260,46 +279,51 @@ def test_gui_handwriting_and_policy_skills_runtime_and_guardrails():
     assert "clear_and_type" in gui_text and "triple_click" in gui_text
     assert "<12K" in gui_text and "Working Memory" in gui_text
 
-    # handwriting_and_stamps.md: PageReader + independent 2-pass digits vs words + supersede rule + reconcile_invoice_total
+    # handwriting_and_stamps.md: PageReader + independent 2-pass digits vs words + Decimal ROUND_HALF_UP
     hw_text = SkillStore().load_skill("handwriting_and_stamps").output
     assert "PageReader" in hw_text and "SỬA THÀNH" in hw_text and "HỦY" in hw_text
     assert "pdftoppm" in hw_text and "red_stamp" in hw_text
     assert "2 lần đọc độc lập" in hw_text and "so_bang_so" in hw_text and "so_bang_chu" in hw_text
-    assert "crop_box" in hw_text
+    assert "crop_box" in hw_text and "ROUND_HALF_UP" in hw_text
     hw_ns: dict[str, object] = {}
     exec(compile(_extract_python_blocks(hw_text)[0], "handwriting_and_stamps.md", "exec"), hw_ns)
     assert hw_ns["reconcile_invoice_total"]([(2, 10000), (3, 5000)], vat_rate=0.1) == 38500
+    # Half-up check: 15 * 1.1 = 16.5 -> ROUND_HALF_UP must give 17 (not banker's round 16)
+    assert hw_ns["reconcile_invoice_total"]([(1, 15)], vat_rate="0.1") == 17
+    assert hw_ns["reconcile_invoice_total"]([(1, 25)], vat_rate="0.1") == 28
 
-    # policy_compliance_audit.md: PinnedFacts + vnparse + ID->label->reason + 2-sided checks + strict parse_date + verify_write
+    # policy_compliance_audit.md: PinnedFacts + vnparse/doctext facade + ID->label->reason + 2-sided checks + zero/False require_fields + verify_write
+    from track2_harness.tools import doctext as _doctext_mod
+
     policy_text = SkillStore().load_skill("policy_compliance_audit").output
     assert "RubricRefine" in policy_text and "Code-as-Auditor" in policy_text
     assert "PinnedFacts" in policy_text and "MET" in policy_text and "NOT MET" in policy_text
     assert "KHONG_DU_DU_LIEU" in policy_text
     assert "/tmp/facts.json" in policy_text and "SUSPICIOUSLY_EMPTY_JSON" in policy_text
-    assert "vnparse" in policy_text and "ID → nhãn → lý do" in policy_text
+    assert "vnparse" in policy_text and "doctext" in policy_text and "ID → nhãn → lý do" in policy_text
     assert "2 vế so sánh" in policy_text and "thứ tự ưu tiên" in policy_text
+    assert "[:10]" not in policy_text  # P0 #3: no contradictory inline parse_date[:10]
+
+    # Simulate container without top-level vnparse, falling back to doctext
+    monkeypatch.setitem(sys.modules, "doctext", _doctext_mod)
+    monkeypatch.delitem(sys.modules, "vnparse", raising=False)
     py_blocks = _extract_python_blocks(policy_text)
     ns: dict[str, object] = {}
     exec(compile(py_blocks[0], "policy_compliance_audit.md", "exec"), ns)
-    parse_date = ns["parse_date"]
     require_fields = ns["require_fields"]
     has_overlap = ns["has_overlap"]
     evaluate_checks = ns["evaluate_checks"]
     assert_compliant = ns["assert_compliant"]
     verify_write = ns["verify_write"]
+    assert ns["vnparse"].parse_date("31/12/2026").year == 2026
 
-    # Strict date normalization: None / empty / bad format MUST raise ValueError (never silent None)
-    for bad_date in (None, "", "invalid"):
-        with pytest.raises(ValueError):
-            parse_date(bad_date)
-    assert str(parse_date("2026-05-10")) == "2026-05-10"
-    assert str(parse_date("10/05/2026")) == "2026-05-10"
-    assert str(parse_date("10-05-2026")) == "2026-05-10"
-
+    # P0 #3: 0, 0.0, False are valid non-empty values and MUST NOT be flagged missing
+    assert require_fields([{"id": "1", "amount": 0, "rate": 0.0, "active": False}], ["id", "amount", "rate", "active"]) == (True, [])
     assert require_fields([{"id": "1", "amount": "100"}], ["id", "amount"]) == (True, [])
     assert require_fields(
         [{"id": "R1", "amount": "100"}, {"id": "R2", "amount": ""}], ["id", "amount"]
     ) == (False, [("R2", ["amount"])])
+    assert require_fields([{"id": "1", "amount": None}], ["id", "amount"]) == (False, [("1", ["amount"])])
     assert require_fields([{"id": "1"}], ["id", "discount"]) == (False, [("1", ["discount"])])
     assert require_fields([], ["id"]) == (False, [("*", ["id"])])
     assert has_overlap([("09:00", "10:00"), ("10:00", "11:00")]) is False
@@ -312,7 +336,14 @@ def test_gui_handwriting_and_policy_skills_runtime_and_guardrails():
         assert_compliant({"date": "MET", "stamp": "NOT MET"})
 
     opt_check = subprocess.run(
-        [sys.executable, "-O", "-c", py_blocks[0] + '\nassert_compliant({"stamp": "NOT MET"})'],
+        [
+            sys.executable,
+            "-O",
+            "-c",
+            "import sys, types; sys.modules['vnparse']=types.SimpleNamespace()\n"
+            + py_blocks[0]
+            + '\nassert_compliant({"stamp": "NOT MET"})',
+        ],
         capture_output=True,
         text=True,
         timeout=15,
@@ -323,6 +354,8 @@ def test_gui_handwriting_and_policy_skills_runtime_and_guardrails():
     assert verify_write(lambda: {"to": "a@x.vn", "in_reply_to": "m1"}, exp) == []
     assert verify_write(lambda: {"to": "b@x.vn"}, exp) == ["to", "in_reply_to"]
     assert verify_write(lambda: None, {"id": 1}) == ["id"]
+    # P0 #3: fetch() returning None with exp={} MUST report failure, never []
+    assert verify_write(lambda: None, {}) == ["<fetch_failed>"]
     assert verify_write(lambda: {}, {"err": None}) == ["err"]
     assert verify_write(lambda: {"err": None}, {"err": None}) == []
 
@@ -346,6 +379,13 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
     (src / "a__b.txt").write_text("File ten a__b o goc", encoding="utf-8")
     (src / "hang.pdf").write_bytes(b"%PDF-1.4")
     (src / "bad.pdf").write_bytes(b"%PDF-1.4")
+    (src / "corrupt.docx").write_bytes(b"not-a-zip")
+    # Pre-seed stale .txt outputs to verify P1 #3 removes stale files on extraction failure
+    out.mkdir(parents=True, exist_ok=True)
+    stale_pdf_txt = out / "bad.pdf.txt"
+    stale_pdf_txt.write_text("STALE_OLD_CONTENT", encoding="utf-8")
+    stale_docx_txt = out / "corrupt.docx.txt"
+    stale_docx_txt.write_text("STALE_DOCX_CONTENT", encoding="utf-8")
     docx_path = src / "report.docx"
     with zipfile.ZipFile(docx_path, "w") as zf:
         zf.writestr(
@@ -363,18 +403,26 @@ def test_pdf_batch_extract_dir_and_web_anti_hallucination_rules(tmp_path: pathli
 
     extracted = batch_extract_dir(str(src), str(out), timeout=5)
     by_rel = {pathlib.Path(r["path"]).relative_to(src).as_posix(): r for r in extracted}
-    assert by_rel["note.txt"]["needs_vision"] is False and by_rel["note.txt"]["rc"] == 0
-    assert by_rel["report.docx"]["needs_vision"] is False
+    assert by_rel["note.txt"]["needs_vision"] is False and by_rel["note.txt"]["extraction_failed"] is False
+    assert by_rel["report.docx"]["needs_vision"] is False and by_rel["report.docx"]["extraction_failed"] is False
     assert pathlib.Path(by_rel["note.txt"]["txt"]).read_text(encoding="utf-8") == "Quy chế kiểm kho 2026"
     assert "Hồ sơ dự thầu A" in pathlib.Path(by_rel["report.docx"]["txt"]).read_text(encoding="utf-8")
     # Zero collision between a/b.txt and a__b.txt
     assert by_rel["a/b.txt"]["txt"] != by_rel["a__b.txt"]["txt"]
     assert pathlib.Path(by_rel["a/b.txt"]["txt"]).read_text(encoding="utf-8") == "File trong thu muc a"
     assert pathlib.Path(by_rel["a__b.txt"]["txt"]).read_text(encoding="utf-8") == "File ten a__b o goc"
-    # Timeout & non-zero returncode isolated per file
+    # Timeout & non-zero returncode isolated per file; stale .txt removed & txt=""
     assert by_rel["hang.pdf"]["rc"] == -1 and "TimeoutExpired" in by_rel["hang.pdf"]["err"]
-    assert by_rel["hang.pdf"]["needs_vision"] is True
-    assert by_rel["bad.pdf"]["rc"] == 1 and by_rel["bad.pdf"]["needs_vision"] is True
+    assert by_rel["hang.pdf"]["extraction_failed"] is True and by_rel["hang.pdf"]["needs_vision"] is True
+    assert by_rel["hang.pdf"]["txt"] == ""
+    assert by_rel["bad.pdf"]["rc"] == 1 and by_rel["bad.pdf"]["extraction_failed"] is True
+    assert by_rel["bad.pdf"]["needs_vision"] is True and by_rel["bad.pdf"]["txt"] == ""
+    assert not stale_pdf_txt.exists()
+    # Corrupt DOCX: extraction_failed=True, needs_vision=False, stale .txt removed
+    assert by_rel["corrupt.docx"]["extraction_failed"] is True
+    assert by_rel["corrupt.docx"]["needs_vision"] is False
+    assert by_rel["corrupt.docx"]["txt"] == ""
+    assert not stale_docx_txt.exists()
 
 
 def test_initial_prompt_includes_coding_first_bootstrap_and_all_skills():

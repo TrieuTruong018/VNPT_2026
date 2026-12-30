@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "errors": [],
+  "warnings": [],
+  "total_bytes": 1495609,
+  "total_mb": 1.5,
+  "estimated_zip_bytes": 1229508,
+  "estimated_zip_mb": 1.23,
+  "n_trials": 4,
+  "unique_tasks": 4,
+  "duplicate_tasks": {},
+  "job_ids": [
+    "50f73125-109a-4d6a-a750-53fcdb6d9432"
+  ],
+  "root_job_id": "50f73125-109a-4d6a-a750-53fcdb6d9432",
+  "harbor_validator_available": true,
+  "round2_checks": {
+    "models_order_ok": null,
+    "discovered_models_csv": null,
+    "external_network_calls": {},
+    "gui_only_bypasses": {},
+    "unretried_429_or_timeout": [],
+    "forbidden_secret_files": [],
+    "checksums": {
+      "checked": 0,
+      "mismatches": []
+    }
+  }
+}

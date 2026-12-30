@@ -1,0 +1,397 @@
+{
+  "ok": true,
+  "job_dir": "data\\kit\\jobs\\trieu_r2_b7ee105",
+  "job_name": "trieu_r2_b7ee105",
+  "spike_gap_sec": 45.0,
+  "api_timeout_sec": 530.0,
+  "overall": {
+    "n_trials": 4,
+    "finished": 4,
+    "incomplete": 0,
+    "api_timeout_ge_530s": 0,
+    "group_a_flagged": 0,
+    "group_b_flagged": 4,
+    "avg_duration_sec": 45.3,
+    "p95_duration_sec": 62.8,
+    "avg_agent_steps": 3.8,
+    "total_tokens": 171380,
+    "compactions": 0,
+    "prompt_tokens": 149414,
+    "completion_tokens": 21966,
+    "budget_pct_150m": 0.11,
+    "avg_sec_per_step": 12.08,
+    "avg_prompt_tokens_per_step": 9960.9
+  },
+  "by_gui_mode": {
+    "none": {
+      "n_trials": 4,
+      "finished": 4,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 0,
+      "group_b_flagged": 4,
+      "avg_duration_sec": 45.3,
+      "p95_duration_sec": 62.8,
+      "avg_agent_steps": 3.8,
+      "total_tokens": 171380,
+      "compactions": 0
+    },
+    "http": {
+      "n_trials": 0,
+      "finished": 0,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 0,
+      "group_b_flagged": 0,
+      "avg_duration_sec": 0.0,
+      "p95_duration_sec": 0.0,
+      "avg_agent_steps": 0.0,
+      "total_tokens": 0,
+      "compactions": 0
+    },
+    "x11": {
+      "n_trials": 0,
+      "finished": 0,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 0,
+      "group_b_flagged": 0,
+      "avg_duration_sec": 0.0,
+      "p95_duration_sec": 0.0,
+      "avg_agent_steps": 0.0,
+      "total_tokens": 0,
+      "compactions": 0
+    }
+  },
+  "by_domain": {
+    "d2": {
+      "n_trials": 1,
+      "finished": 1,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 0,
+      "group_b_flagged": 1,
+      "avg_duration_sec": 45.4,
+      "p95_duration_sec": 45.4,
+      "avg_agent_steps": 2.0,
+      "total_tokens": 21142,
+      "compactions": 0
+    },
+    "d3": {
+      "n_trials": 1,
+      "finished": 1,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 0,
+      "group_b_flagged": 1,
+      "avg_duration_sec": 65.8,
+      "p95_duration_sec": 65.8,
+      "avg_agent_steps": 5.0,
+      "total_tokens": 95583,
+      "compactions": 0
+    },
+    "d4": {
+      "n_trials": 2,
+      "finished": 2,
+      "incomplete": 0,
+      "api_timeout_ge_530s": 0,
+      "group_a_flagged": 0,
+      "group_b_flagged": 2,
+      "avg_duration_sec": 35.0,
+      "p95_duration_sec": 35.4,
+      "avg_agent_steps": 4.0,
+      "total_tokens": 54655,
+      "compactions": 0
+    }
+  },
+  "stop_reason_counts": {
+    "finished": 4
+  },
+  "exception_counts": {},
+  "model_tier_totals": {
+    "v-flash": 10,
+    "v-swift": 6,
+    "v-pro": 9
+  },
+  "compaction_summary": {
+    "total_compactions": 0,
+    "total_flash_compactions": 10,
+    "total_prompt_drop_events": 0,
+    "trials_with_compaction": 0
+  },
+  "group_a_summary": {
+    "api_timeout_ge_530s": {
+      "count": 0,
+      "tasks": []
+    },
+    "agent_timeout": {
+      "count": 0,
+      "tasks": []
+    },
+    "soft_timeout_ge_530s": {
+      "count": 0,
+      "tasks": []
+    },
+    "step_spike_ge_45s": {
+      "count": 0,
+      "tasks": []
+    },
+    "repeated_tool_loop": {
+      "count": 0,
+      "tasks": []
+    },
+    "duplicate_output": {
+      "count": 0,
+      "tasks": []
+    },
+    "curl_52": {
+      "count": 0,
+      "tasks": []
+    },
+    "http_404": {
+      "count": 0,
+      "tasks": []
+    },
+    "http_400_dy": {
+      "count": 0,
+      "tasks": []
+    },
+    "screen_unchanged": {
+      "count": 0,
+      "tasks": []
+    },
+    "oscillation_loop": {
+      "count": 0,
+      "tasks": []
+    }
+  },
+  "group_b_summary": {
+    "audit_false": {
+      "count": 4,
+      "tasks": [
+        "d2.bang-cong-luong.s0101",
+        "d3.phan-tich-nhat-ky.s0100",
+        "d4.hoa-don-viet-tay.s0100",
+        "d4.trich-cong-van.s0100"
+      ]
+    },
+    "double_finish_task": {
+      "count": 0,
+      "tasks": []
+    },
+    "zero_post_mutation": {
+      "count": 0,
+      "tasks": []
+    },
+    "suspected_duplicate_post": {
+      "count": 0,
+      "tasks": []
+    },
+    "output_files_zero": {
+      "count": 0,
+      "tasks": []
+    }
+  },
+  "trials": [
+    {
+      "trial": "d2.bang-cong-luong.s0101__ZUuFWLK",
+      "task_name": "d2.bang-cong-luong.s0101",
+      "domain": "d2",
+      "gui_mode": "none",
+      "finished": true,
+      "stop_reason": "finished",
+      "exception_type": null,
+      "exception_message": "",
+      "reward": null,
+      "agent_duration_sec": 45.36,
+      "n_steps": 4,
+      "n_agent_steps": 2,
+      "prompt_tokens": 15883,
+      "completion_tokens": 5259,
+      "total_tokens": 21142,
+      "model_tier_counts": {
+        "v-flash": 0,
+        "v-swift": 1,
+        "v-pro": 1
+      },
+      "compaction_count": 0,
+      "flash_compactions": 0,
+      "prompt_drop_events": 0,
+      "pre_finish_audit_used": false,
+      "pre_commit_hold_used": false,
+      "finish_rejections": 0,
+      "max_step_gap_sec": 34.2,
+      "spike_gaps": [],
+      "max_tool_repeat_streak": 1,
+      "max_turn_repeat_streak": 1,
+      "max_tool_sig_count": 1,
+      "duplicate_output_count": 0,
+      "curl_52_count": 0,
+      "http_404_count": 0,
+      "http_400_dy_count": 0,
+      "screen_unchanged_count": 0,
+      "oscillation_loop_count": 0,
+      "double_finish_turns": [],
+      "executed_mutation_calls": 0,
+      "duplicate_post_targets": [],
+      "output_files_zero": false,
+      "expects_output_files": true,
+      "group_a_flags": [],
+      "group_b_flags": [
+        "audit_false"
+      ],
+      "result_error": null,
+      "trajectory_error": null
+    },
+    {
+      "trial": "d3.phan-tich-nhat-ky.s0100__t5mvE9Z",
+      "task_name": "d3.phan-tich-nhat-ky.s0100",
+      "domain": "d3",
+      "gui_mode": "none",
+      "finished": true,
+      "stop_reason": "finished",
+      "exception_type": null,
+      "exception_message": "",
+      "reward": null,
+      "agent_duration_sec": 65.85,
+      "n_steps": 8,
+      "n_agent_steps": 5,
+      "prompt_tokens": 86011,
+      "completion_tokens": 9572,
+      "total_tokens": 95583,
+      "model_tier_counts": {
+        "v-flash": 8,
+        "v-swift": 4,
+        "v-pro": 1
+      },
+      "compaction_count": 0,
+      "flash_compactions": 8,
+      "prompt_drop_events": 0,
+      "pre_finish_audit_used": false,
+      "pre_commit_hold_used": false,
+      "finish_rejections": 0,
+      "max_step_gap_sec": 26.16,
+      "spike_gaps": [],
+      "max_tool_repeat_streak": 1,
+      "max_turn_repeat_streak": 1,
+      "max_tool_sig_count": 1,
+      "duplicate_output_count": 0,
+      "curl_52_count": 0,
+      "http_404_count": 0,
+      "http_400_dy_count": 0,
+      "screen_unchanged_count": 0,
+      "oscillation_loop_count": 0,
+      "double_finish_turns": [],
+      "executed_mutation_calls": 0,
+      "duplicate_post_targets": [],
+      "output_files_zero": false,
+      "expects_output_files": true,
+      "group_a_flags": [],
+      "group_b_flags": [
+        "audit_false"
+      ],
+      "result_error": null,
+      "trajectory_error": null
+    },
+    {
+      "trial": "d4.hoa-don-viet-tay.s0100__c4MBHFY",
+      "task_name": "d4.hoa-don-viet-tay.s0100",
+      "domain": "d4",
+      "gui_mode": "none",
+      "finished": true,
+      "stop_reason": "finished",
+      "exception_type": null,
+      "exception_message": "",
+      "reward": null,
+      "agent_duration_sec": 34.62,
+      "n_steps": 9,
+      "n_agent_steps": 6,
+      "prompt_tokens": 30480,
+      "completion_tokens": 2332,
+      "total_tokens": 32812,
+      "model_tier_counts": {
+        "v-flash": 1,
+        "v-swift": 0,
+        "v-pro": 6
+      },
+      "compaction_count": 0,
+      "flash_compactions": 1,
+      "prompt_drop_events": 0,
+      "pre_finish_audit_used": false,
+      "pre_commit_hold_used": false,
+      "finish_rejections": 0,
+      "max_step_gap_sec": 7.67,
+      "spike_gaps": [],
+      "max_tool_repeat_streak": 1,
+      "max_turn_repeat_streak": 1,
+      "max_tool_sig_count": 1,
+      "duplicate_output_count": 0,
+      "curl_52_count": 0,
+      "http_404_count": 0,
+      "http_400_dy_count": 0,
+      "screen_unchanged_count": 0,
+      "oscillation_loop_count": 0,
+      "double_finish_turns": [],
+      "executed_mutation_calls": 0,
+      "duplicate_post_targets": [],
+      "output_files_zero": false,
+      "expects_output_files": true,
+      "group_a_flags": [],
+      "group_b_flags": [
+        "audit_false"
+      ],
+      "result_error": null,
+      "trajectory_error": null
+    },
+    {
+      "trial": "d4.trich-cong-van.s0100__nZSyGBa",
+      "task_name": "d4.trich-cong-van.s0100",
+      "domain": "d4",
+      "gui_mode": "none",
+      "finished": true,
+      "stop_reason": "finished",
+      "exception_type": null,
+      "exception_message": "",
+      "reward": null,
+      "agent_duration_sec": 35.44,
+      "n_steps": 5,
+      "n_agent_steps": 2,
+      "prompt_tokens": 17040,
+      "completion_tokens": 4803,
+      "total_tokens": 21843,
+      "model_tier_counts": {
+        "v-flash": 1,
+        "v-swift": 1,
+        "v-pro": 1
+      },
+      "compaction_count": 0,
+      "flash_compactions": 1,
+      "prompt_drop_events": 0,
+      "pre_finish_audit_used": false,
+      "pre_commit_hold_used": false,
+      "finish_rejections": 0,
+      "max_step_gap_sec": 19.97,
+      "spike_gaps": [],
+      "max_tool_repeat_streak": 1,
+      "max_turn_repeat_streak": 1,
+      "max_tool_sig_count": 1,
+      "duplicate_output_count": 0,
+      "curl_52_count": 0,
+      "http_404_count": 0,
+      "http_400_dy_count": 0,
+      "screen_unchanged_count": 0,
+      "oscillation_loop_count": 0,
+      "double_finish_turns": [],
+      "executed_mutation_calls": 0,
+      "duplicate_post_targets": [],
+      "output_files_zero": false,
+      "expects_output_files": true,
+      "group_a_flags": [],
+      "group_b_flags": [
+        "audit_false"
+      ],
+      "result_error": null,
+      "trajectory_error": null
+    }
+  ]
+}
